@@ -1,7 +1,6 @@
 import "server-only";
 
 import {
-  DEFAULT_AVAILABILITY_MINUTES,
   DEFAULT_STUDY_DAY_START,
   PLAN_WINDOW_DAYS,
   WorkspaceStoreError,
@@ -25,6 +24,15 @@ import {
   workspaceToday,
 } from "./store/core";
 import { appendAudit } from "./store/audit";
+import {
+  MISSED_TASKS_LIMIT,
+  collectMissedTasksInState,
+  isValidClockTime,
+  rebuildTasksInState,
+  taskCompletionIdentity,
+} from "./store/scheduling";
+
+export { isValidClockTime, clockTimeToMinutes } from "./store/scheduling";
 import {
   dueReviewTopics,
   knowledgeMasteryFor,
@@ -50,7 +58,7 @@ import { createReadStream } from "node:fs";
 import { open, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
-import { buildAdaptivePlan, examPhaseLabel, insightImportance } from "./plan-engine";
+import { insightImportance } from "./plan-engine";
 import type {
   AiPlanCourse,
   AiTokenUsage,
@@ -89,7 +97,6 @@ import {
 
 const COURSE_COLORS = ["#6d5dfc", "#10a98b", "#ed8b4a", "#3278c7", "#b863c8", "#d55d78"];
 const STALE_ANALYSIS_RESERVATION_MS = 30 * 60_000;
-const MISSED_TASKS_LIMIT = 60;
 const PRACTICE_SESSION_TTL_MS = 45 * 60_000;
 const PRACTICE_SESSIONS_LIMIT = 30;
 const DEFAULT_PRACTICE_SIZE = 10;
@@ -116,15 +123,6 @@ export function isValidTimeZone(value: string): boolean {
   } catch {
     return false;
   }
-}
-
-export function isValidClockTime(value: string): boolean {
-  return /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
-}
-
-export function clockTimeToMinutes(value: string): number {
-  const [hours, minutes] = value.split(":").map(Number);
-  return (hours ?? 0) * 60 + (minutes ?? 0);
 }
 
 async function assertUploadQuota(incomingBytes: number): Promise<void> {
@@ -2174,137 +2172,6 @@ function refreshCourseWeights(state: WorkspaceState, courseId: string): void {
     insights.reduce((sum, item) => sum + insightImportance(item), 0) / (insights.length * 5),
     0.2,
     1,
-  );
-}
-
-function studyDayStartMinutes(state: WorkspaceState): number {
-  const value = state.profile.studyDayStart ?? DEFAULT_STUDY_DAY_START;
-  return isValidClockTime(value)
-    ? clockTimeToMinutes(value)
-    : clockTimeToMinutes(DEFAULT_STUDY_DAY_START);
-}
-
-function rebuildTasksInState(state: WorkspaceState, trigger: "full" | "practice" = "full"): void {
-  if (!state.courses.length) {
-    state.tasks = [];
-    state.planSource = "schedule";
-    return;
-  }
-  collectMissedTasksInState(state);
-  rollAvailabilityForward(state);
-  if (trigger === "practice" && state.planSource === "ai" && state.tasks.length) {
-    injectMissedReviewTasks(state);
-    return;
-  }
-  // Any automatic re-arrangement (analysis, availability change) is the
-  // deterministic scheduler, never an AI call; record that honestly so the
-  // UI never presents this plan as model output.
-  state.planSource = "schedule";
-  // A task id is a scheduling position, not a durable description of work.
-  // Keep a completion only when the regenerated task still describes the
-  // same course/date/time/focus; otherwise a changed plan must be actionable.
-  const completedTaskIdentities = new Set(
-    state.tasks.filter((task) => task.status === "已完成").map(taskCompletionIdentity),
-  );
-  const hiddenInsightIds = new Set(state.hiddenInsights ?? []);
-  const visibleInsights = hiddenInsightIds.size
-    ? state.insights.filter((insight) => !hiddenInsightIds.has(insight.id))
-    : state.insights;
-  state.tasks = buildAdaptivePlan({
-    courses: state.courses,
-    availability: state.availability,
-    insights: visibleInsights,
-    recentMisses: recentMissedTopics(state),
-    dueTopics: dueReviewTopics(state),
-    fromDate: workspaceToday(state),
-    dayStartMinutes: studyDayStartMinutes(state),
-  }).map((task) => ({
-    ...task,
-    status: completedTaskIdentities.has(taskCompletionIdentity(task)) ? "已完成" : "待完成",
-  }));
-}
-
-function injectMissedReviewTasks(state: WorkspaceState): void {
-  const today = workspaceToday(state);
-  const dayStart = studyDayStartMinutes(state);
-  const capacity = state.availability.find((item) => item.date === today)?.minutes ?? 0;
-  const todayTasks = state.tasks.filter((task) => task.date === today);
-  let used = todayTasks.reduce((total, task) => total + task.duration, 0);
-  let slot = todayTasks.length;
-  const existing = new Set(
-    state.tasks
-      .filter((task) => task.date >= today && task.type === "回顾")
-      .map((task) => task.title),
-  );
-  for (const miss of recentMissedTopics(state)) {
-    const course = state.courses.find((item) => item.id === miss.courseId);
-    if (!course || course.examDate < today) continue;
-    const marker = `重练错题「${miss.topic}」`;
-    if ([...existing].some((title) => title.includes(marker))) continue;
-    if (capacity - used < 15) break;
-    const duration = Math.min(30, capacity - used);
-    const phase = examPhaseLabel(
-      Math.max(
-        1,
-        Math.ceil(
-          (Date.parse(`${course.examDate}T00:00:00.000Z`) - Date.parse(`${today}T00:00:00.000Z`)) /
-            86_400_000,
-        ),
-      ),
-    );
-    const task: StudyTask = {
-      id: `${today}-${course.id}-miss-${slot}`,
-      courseId: course.id,
-      date: today,
-      start: startClock(dayStart + used),
-      duration,
-      title: `${phase} · ${marker}并核对解题依据 · ${course.name}`,
-      type: "回顾",
-      status: "待完成",
-      reason: `${miss.missedOn.slice(5).replace("-", "/")} 练习答错，安排重练巩固`,
-      knowledge: miss.topic,
-    };
-    state.tasks.unshift(task);
-    existing.add(task.title);
-    used += duration;
-    slot += 1;
-  }
-}
-
-function startClock(totalMinutes: number): string {
-  const wrapped = ((totalMinutes % 1_440) + 1_440) % 1_440;
-  return `${String(Math.floor(wrapped / 60)).padStart(2, "0")}:${String(wrapped % 60).padStart(2, "0")}`;
-}
-
-function collectMissedTasksInState(state: WorkspaceState): void {
-  const today = workspaceToday(state);
-  const missed = state.tasks.filter((task) => task.date < today && task.status !== "已完成");
-  if (!missed.length) return;
-  const existing = new Set(state.missedTasks.map(taskCompletionIdentity));
-  const fresh = missed.map((task) => ({ ...task, status: "已错过" as const }));
-  state.missedTasks = [
-    ...fresh.filter((task) => !existing.has(taskCompletionIdentity(task))),
-    ...state.missedTasks,
-  ].slice(0, MISSED_TASKS_LIMIT);
-  state.tasks = state.tasks.filter((task) => task.date >= today || task.status === "已完成");
-}
-
-function rollAvailabilityForward(state: WorkspaceState): void {
-  const today = workspaceToday(state);
-  const existingByDate = new Map(state.availability.map((item) => [item.date, item.minutes]));
-  const templateMinutes = state.availability.map((item) => item.minutes);
-  state.availability = Array.from({ length: PLAN_WINDOW_DAYS }, (_, index) => {
-    const date = addDaysToDateOnly(today, index);
-    return {
-      date,
-      minutes: existingByDate.get(date) ?? templateMinutes[index] ?? DEFAULT_AVAILABILITY_MINUTES,
-    };
-  });
-}
-
-function taskCompletionIdentity(task: StudyTask): string {
-  return [task.courseId, task.date, task.start, task.duration, task.type, task.title].join(
-    "\u0001",
   );
 }
 
