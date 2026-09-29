@@ -4,7 +4,6 @@ import {
   DEFAULT_STUDY_DAY_START,
   PLAN_WINDOW_DAYS,
   WorkspaceStoreError,
-  clamp,
   clone,
   emptyWorkspace,
   ensureDirectories,
@@ -23,6 +22,12 @@ import {
   workspaceToday,
 } from "./store/core";
 import { appendAudit } from "./store/audit";
+import {
+  invalidateCourseSynthesis,
+  purgeMaterialScopedUserOverrides,
+  purgeSynthesisScopedUserOverrides,
+  refreshCourseWeights,
+} from "./store/content-lifecycle";
 
 export {
   answerMatches,
@@ -1689,77 +1694,6 @@ export async function setTaskCompletion(id: string, completed: boolean): Promise
 
 function formatEvidence(evidence: { label: string; location: string }): string {
   return [evidence.label, evidence.location].filter(Boolean).join(" · ") || "上传资料";
-}
-
-/**
- * 综合考点/题目 id（synthesis-{courseId}-point/question-{index}）与物级同样
- * 是位置型：重新综合会按模型输出顺序重建同一批 id，但内容与顺序由模型重新给出。
- * 针对旧综合内容的用户决定不得绑定到同下标的新内容：
- * - 旧 hiddenInsights 键会把新综合考点从 UI、练习池与计划中静默移除，
- *   且死键无法通过 API 解除（setInsightHidden 要求考点存在）；
- * - 旧 answerOverrides 键会经 effectiveAnswer 成为新题的判分答案，
- *   回答新题的正确答案反而被判错。
- * 因此综合内容被销毁的每个位置都必须随之一并清除：
- * - invalidateCourseSynthesis：重分析/删资料使综合失效；
- * - saveCourseSynthesis：直接重新综合不经过失效路径，旧内容在同一个 mutation
- *   内被同 id 的新内容替换。
- * 只影响 synthesis-{courseId}- 作用域的用户决定；物级键、掌握度与练习历史
- * 均不触碰。
- */
-function purgeSynthesisScopedUserOverrides(state: WorkspaceState, courseId: string): void {
-  if (state.hiddenInsights?.length) {
-    state.hiddenInsights = state.hiddenInsights.filter(
-      (insightId) => !insightId.startsWith(`synthesis-${courseId}-`),
-    );
-  }
-  if (state.answerOverrides) {
-    for (const questionId of Object.keys(state.answerOverrides)) {
-      if (questionId.startsWith(`synthesis-${courseId}-`)) delete state.answerOverrides[questionId];
-    }
-  }
-}
-
-/**
- * 位置型 id（material-{id}-point/question-{index}）在重新分析时会按相同规则再生，
- * 但内容与顺序由模型重新给出：旧的用户决定（忽略考点/修正答案）属于旧内容，
- * 保留会错误作用于重新生成的不同内容（新考点被静默隐藏、新题按旧修正判分）。
- * 因此在 id 空间被重建（重新分析）或作废（删除资料）时，必须随之清除。
- */
-function purgeMaterialScopedUserOverrides(state: WorkspaceState, materialId: string): void {
-  if (state.hiddenInsights?.length) {
-    state.hiddenInsights = state.hiddenInsights.filter(
-      (insightId) => !insightId.startsWith(`material-${materialId}-`),
-    );
-  }
-  if (state.answerOverrides) {
-    for (const questionId of Object.keys(state.answerOverrides)) {
-      if (questionId.startsWith(`material-${materialId}-`))
-        delete state.answerOverrides[questionId];
-    }
-  }
-}
-
-function invalidateCourseSynthesis(state: WorkspaceState, courseId: string): void {
-  delete state.courseSyntheses[courseId];
-  state.insights = state.insights.filter((item) => !item.id.startsWith(`synthesis-${courseId}-`));
-  state.questions = state.questions.filter((item) => !item.id.startsWith(`synthesis-${courseId}-`));
-  // 综合内容在此销毁：其上的用户忽略与答案修正随内容一同失效。
-  purgeSynthesisScopedUserOverrides(state, courseId);
-}
-
-function refreshCourseWeights(state: WorkspaceState, courseId: string): void {
-  const course = state.courses.find((item) => item.id === courseId);
-  if (!course) return;
-  const insights = state.insights.filter((item) => item.courseId === courseId);
-  if (!insights.length) {
-    course.highFrequencyWeight = 0.5;
-    return;
-  }
-  course.highFrequencyWeight = clamp(
-    insights.reduce((sum, item) => sum + insightImportance(item), 0) / (insights.length * 5),
-    0.2,
-    1,
-  );
 }
 
 /** Full raw workspace snapshot for the owner's own backup. Server-only. */
