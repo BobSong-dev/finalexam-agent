@@ -2,6 +2,7 @@ import "server-only";
 
 import { timingSafeEqual } from "node:crypto";
 import type { NextRequest } from "next/server";
+import { allowedOriginsRaw, communityAdminTokenRaw, rateLimitDisabled, trustProxy } from "./config";
 
 const DEFAULT_WINDOW_MS = 60_000;
 const buckets = new Map<string, { count: number; resetAt: number }>();
@@ -40,7 +41,7 @@ export function assertSameOrigin(request: NextRequest): void {
     throw new RequestSecurityError("请求来源无效。", 403);
   }
 
-  const configured = (process.env.FINALE_ALLOWED_ORIGINS ?? "")
+  const configured = allowedOriginsRaw()
     .split(",")
     .map((value) => value.trim())
     .filter(Boolean)
@@ -59,10 +60,9 @@ export function assertSameOrigin(request: NextRequest): void {
   }
 
   // 与限流相同：未显式信任反代时，客户端可伪造的转发头一律忽略。
-  const forwardedHost =
-    process.env.FINALE_TRUST_PROXY === "true"
-      ? request.headers.get("x-forwarded-host")?.split(",")[0]?.trim()
-      : undefined;
+  const forwardedHost = trustProxy()
+    ? request.headers.get("x-forwarded-host")?.split(",")[0]?.trim()
+    : undefined;
   const requestHost = forwardedHost || request.headers.get("host")?.trim();
   if (requestHost) {
     if (originUrl.host !== requestHost)
@@ -81,7 +81,7 @@ export function clientAddress(request: NextRequest): string {
   // header to escape every in-process rate limit. When a reverse proxy is in
   // front, the operator sets FINALE_TRUST_PROXY=true and the proxy must strip
   // inbound forwarding headers before setting its own.
-  if (process.env.FINALE_TRUST_PROXY === "true") {
+  if (trustProxy()) {
     const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
     if (forwarded) return forwarded;
     const realIp = request.headers.get("x-real-ip")?.trim();
@@ -101,7 +101,7 @@ export function enforceRateLimit(
   limit: number,
   windowMs = DEFAULT_WINDOW_MS,
 ): void {
-  if (process.env.FINALE_RATE_LIMIT_DISABLED === "true") return;
+  if (rateLimitDisabled()) return;
   const now = Date.now();
   if (buckets.size > 10_000) {
     for (const [key, value] of buckets) if (value.resetAt <= now) buckets.delete(key);
@@ -142,7 +142,7 @@ export function timingSafeEqualText(left: string, right: string): boolean {
 
 /** 管理员 Bearer：恒定时间比较；生产环境要求 token 至少 32 字符。 */
 export function assertCommunityAdmin(request: NextRequest): void {
-  const expected = process.env.COMMUNITY_ADMIN_TOKEN?.trim() ?? "";
+  const expected = communityAdminTokenRaw();
   const supplied =
     request.headers
       .get("authorization")

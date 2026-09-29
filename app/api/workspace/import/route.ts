@@ -1,6 +1,6 @@
-import { NextRequest, NextResponse } from "next/server";
-import { WorkspaceStoreError, importWorkspaceData, toPublicWorkspace } from "@/lib/workspace-store";
-import { assertSameOrigin, enforceRateLimit, securityErrorResponse } from "@/lib/http-security";
+import { NextResponse } from "next/server";
+import { withRoute } from "@/lib/route-kit";
+import { importWorkspaceData, toPublicWorkspace } from "@/lib/workspace-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,10 +12,13 @@ const MAX_IMPORT_BYTES = 64 * 1024 * 1024;
  * 用导出的 JSON 覆盖当前工作区。导入是整份替换，服务端在替换前会把现有
  * workspace.json 另存为 workspace.pre-import-<时间>.json。
  */
-export async function POST(request: NextRequest) {
-  try {
-    assertSameOrigin(request);
-    enforceRateLimit(request, "workspace-import", 5);
+export const POST = withRoute(
+  {
+    origin: "same",
+    fallback: "工作区导入失败，现有数据未被修改。",
+    limit: { scope: "workspace-import", max: 5 },
+  },
+  async (request) => {
     const raw = request.headers.get("content-length");
     if (raw !== null) {
       const length = Number(raw);
@@ -40,12 +43,5 @@ export async function POST(request: NextRequest) {
       },
       { headers: { "Cache-Control": "no-store" } },
     );
-  } catch (error) {
-    const security = securityErrorResponse(error);
-    if (security) return security;
-    if (error instanceof WorkspaceStoreError) {
-      return NextResponse.json({ error: error.message }, { status: error.status });
-    }
-    return NextResponse.json({ error: "工作区导入失败，现有数据未被修改。" }, { status: 500 });
-  }
-}
+  },
+);

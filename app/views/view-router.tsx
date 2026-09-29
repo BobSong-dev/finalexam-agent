@@ -66,7 +66,7 @@ export default function ViewRouter(props: ViewRouterProps) {
         insights={props.insights}
         today={props.today}
         missedCount={workspace?.missedTasks.length ?? 0}
-        onComplete={(id) => void actions.completeTask(id, true)}
+        onComplete={(id, completed) => void actions.completeTask(id, completed)}
         onNavigate={props.navigate}
         onRegenerate={() => void actions.regeneratePlan()}
         isRegenerating={actions.savingPlan}
@@ -156,7 +156,7 @@ export default function ViewRouter(props: ViewRouterProps) {
         onGradeChange={practice.setGrade}
         onCorrectAnswer={(id, answer) => void actions.overrideQuestionAnswer(id, answer)}
         onRatingChange={practice.setRating}
-        onSubmit={() => void practice.submit(selectedCourse.id)}
+        onSubmit={() => void practice.submit()}
         onReset={() => void practice.start(selectedCourse.id, props.practiceKnowledge || undefined)}
       />
     );

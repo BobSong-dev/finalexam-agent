@@ -74,8 +74,8 @@ export function proxy(request: NextRequest) {
 export const config = {
   // 页面与 API 都要走这里（CSP 需要逐请求 nonce）；静态产物跳过。
   // The exact /api/materials upload endpoint must not be cloned by Proxy.
-  matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|icon.svg|robots.txt).*)",
-    "/api/((?!materials/?$).*)",
-  ],
+  // matcher 条目之间是「任一匹配即执行」，所以 /api/materials 的排除必须写进
+  // 这唯一的一条里：单独一条 "/api/((?!materials/?$).*)" 会被上面的通配条目
+  // 覆盖，上传请求仍会进 Proxy 并在 proxyClientMaxBodySize（1mb）处被静默截断。
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.svg|robots.txt|api/materials/?$).*)"],
 };

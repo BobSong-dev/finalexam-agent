@@ -69,51 +69,50 @@ export function usePractice(
     [notify, reset],
   );
 
-  const submit = useCallback(
-    async (courseId: string | undefined) => {
-      if (!courseId || !session) return;
-      if (!Object.keys(answers).length) {
-        notify("请至少完成一题再提交。 ");
-        return;
-      }
-      setSubmitting(true);
-      try {
-        const response = await fetch("/api/assessments/submit", {
-          method: "POST",
-          headers: JSON_HEADERS,
-          body: JSON.stringify({
-            courseId,
-            sessionId: session.id,
-            answers,
-            selfGrades: grades,
-            selfRating: rating,
-          }),
-        });
-        if (!response.ok) throw new Error(await responseError(response, "练习提交失败"));
-        const payload = (await response.json()) as {
-          workspace?: PublicWorkspaceState;
-          correct?: number;
-          total?: number;
-          graded?: number;
-          revealed?: PracticeReveal[];
-        };
-        if (!payload.workspace) throw new Error("练习结果响应不完整，请重试。 ");
-        onWorkspace(payload.workspace);
-        setReveal(payload.revealed ?? []);
-        setSubmitted(true);
-        const graded = payload.graded ?? payload.total ?? 0;
-        const pending = (payload.total ?? 0) - graded;
-        notify(
-          `练习结果已保存：${payload.correct ?? 0}/${graded} 题正确${pending ? `（${pending} 题待自评未计分）` : ""}，后续计划已更新。`,
-        );
-      } catch (error) {
-        notify(`练习未能提交：${error instanceof Error ? error.message : "请稍后重试"}`);
-      } finally {
-        setSubmitting(false);
-      }
-    },
-    [answers, grades, notify, onWorkspace, rating, session],
-  );
+  const submit = useCallback(async () => {
+    if (!session) return;
+    // 课程 id 以会话为准：抽题后切换选中课程不应把这次提交算到别的课程上。
+    const courseId = session.courseId;
+    if (!Object.keys(answers).length) {
+      notify("请至少完成一题再提交。 ");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const response = await fetch("/api/assessments/submit", {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({
+          courseId,
+          sessionId: session.id,
+          answers,
+          selfGrades: grades,
+          selfRating: rating,
+        }),
+      });
+      if (!response.ok) throw new Error(await responseError(response, "练习提交失败"));
+      const payload = (await response.json()) as {
+        workspace?: PublicWorkspaceState;
+        correct?: number;
+        total?: number;
+        graded?: number;
+        revealed?: PracticeReveal[];
+      };
+      if (!payload.workspace) throw new Error("练习结果响应不完整，请重试。 ");
+      onWorkspace(payload.workspace);
+      setReveal(payload.revealed ?? []);
+      setSubmitted(true);
+      const graded = payload.graded ?? payload.total ?? 0;
+      const pending = (payload.total ?? 0) - graded;
+      notify(
+        `练习结果已保存：${payload.correct ?? 0}/${graded} 题正确${pending ? `（${pending} 题待自评未计分）` : ""}，后续计划已更新。`,
+      );
+    } catch (error) {
+      notify(`练习未能提交：${error instanceof Error ? error.message : "请稍后重试"}`);
+    } finally {
+      setSubmitting(false);
+    }
+  }, [answers, grades, notify, onWorkspace, rating, session]);
 
   const setAnswer = useCallback((id: string, value: string) => {
     setAnswers((current) => ({ ...current, [id]: value }));

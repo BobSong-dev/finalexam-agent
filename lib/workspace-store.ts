@@ -1,18 +1,45 @@
 import "server-only";
 
+import {
+  DEFAULT_AVAILABILITY_MINUTES,
+  DEFAULT_STUDY_DAY_START,
+  PLAN_WINDOW_DAYS,
+  WorkspaceStoreError,
+  addDaysToDateOnly,
+  clamp,
+  clone,
+  dateOnlyInTimeZone,
+  emptyWorkspace,
+  ensureDirectories,
+  getSharedDirectory,
+  getUploadsDirectory,
+  getWorkspace,
+  getWorkspaceDataDirectory,
+  isNodeError,
+  isWorkspaceState,
+  mutateWorkspace,
+  mutateWorkspaceConditionally,
+  normalizeWorkspaceState,
+  getStatePath,
+  now,
+  readWorkspaceInternal,
+} from "./store/core";
+
+export {
+  UPLOAD_ORPHAN_GRACE_MS,
+  WorkspaceStoreError,
+  checkWorkspaceStorage,
+  dateOnlyInTimeZone,
+  getWorkspace,
+  getWorkspaceDataDirectory,
+  mutateWorkspace,
+  mutateWorkspaceConditionally,
+  sweepOrphanUploads,
+} from "./store/core";
+
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import {
-  copyFile,
-  mkdir,
-  open,
-  readFile,
-  readdir,
-  rename,
-  stat,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
+import { copyFile, open, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { buildAdaptivePlan, examPhaseLabel, insightImportance } from "./plan-engine";
@@ -27,6 +54,7 @@ import type {
 import { inferMimeType, isSupportedFile } from "./ai-analysis";
 import { timingSafeEqualText } from "./http-security";
 import { knowledgeKeysRelated, normalizeKnowledgeKey } from "./knowledge";
+import { uploadQuotaBytes } from "./config";
 import { migrateWorkspaceRaw } from "./workspace-migrations";
 import type {
   Availability,
@@ -59,46 +87,14 @@ import {
   type WorkspaceState,
 } from "./workspace-types";
 
-const STATE_FILENAME = "workspace.json";
-const UPLOAD_DIRECTORY = "uploads";
-const DEFAULT_AVAILABILITY_MINUTES = 120;
 const COURSE_COLORS = ["#6d5dfc", "#10a98b", "#ed8b4a", "#3278c7", "#b863c8", "#d55d78"];
 const ACTIVE_SHARED_STATUSES: ReadonlySet<SharedMaterial["status"]> = new Set(["可解锁", "已解锁"]);
-const PLAN_WINDOW_DAYS = 7;
 const STALE_ANALYSIS_RESERVATION_MS = 30 * 60_000;
-const DEFAULT_STUDY_DAY_START = "18:30";
 const MISSED_TASKS_LIMIT = 60;
-export const UPLOAD_ORPHAN_GRACE_MS = 120_000;
-const STATE_LOCK_STALE_MS = 30_000;
-const ORPHAN_SWEEP_INTERVAL_MS = 10 * 60_000;
 const PRACTICE_SESSION_TTL_MS = 45 * 60_000;
 const PRACTICE_SESSIONS_LIMIT = 30;
 const DEFAULT_PRACTICE_SIZE = 10;
 const MAX_PRACTICE_SIZE = 25;
-
-let writeTail: Promise<void> = Promise.resolve();
-let uploadReconciliation: Promise<void> | undefined;
-let orphanSweeper: NodeJS.Timeout | undefined;
-
-/**
- * 进程内读取缓存。每次 getWorkspace 都重新读盘 + 解析整份 JSON，在 2 秒轮询下
- * 会变成持续的全量 IO；这里用 mtime/size 判断文件是否真的变了。
- */
-let stateCache: { state: WorkspaceState; mtimeMs: number; size: number } | undefined;
-
-function invalidateStateCache(): void {
-  stateCache = undefined;
-}
-
-export class WorkspaceStoreError extends Error {
-  constructor(
-    message: string,
-    readonly status = 400,
-  ) {
-    super(message);
-    this.name = "WorkspaceStoreError";
-  }
-}
 
 /**
  * Immutable evidence set used to guard an expensive course synthesis write.
@@ -111,61 +107,6 @@ export interface CourseSynthesisSourceSnapshot {
     updatedAt: string;
     analysisHash: string;
   }>;
-}
-
-export function getWorkspaceDataDirectory(): string {
-  // The data root is deliberately configurable for self-hosting. It is used
-  // only by Node runtime route handlers, never bundled into a client asset.
-  return path.resolve(
-    /* turbopackIgnore: true */ process.env.FINALE_DATA_DIR?.trim() ||
-      path.join(process.cwd(), "data"),
-  );
-}
-
-function getStatePath(): string {
-  return path.join(getWorkspaceDataDirectory(), STATE_FILENAME);
-}
-
-function getUploadsDirectory(): string {
-  return path.join(getWorkspaceDataDirectory(), UPLOAD_DIRECTORY);
-}
-
-function getSharedDirectory(): string {
-  return path.join(getWorkspaceDataDirectory(), UPLOAD_DIRECTORY, "shared");
-}
-
-function now(): string {
-  return new Date().toISOString();
-}
-
-function dateOnly(date = new Date()): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-/**
- * Calendar date "today" in a named IANA timezone. The self-hosted runtime may
- * run in a different timezone than the learner (Docker defaults to UTC), so
- * the plan window must roll at the learner's midnight, not the host's.
- */
-export function dateOnlyInTimeZone(timeZone: string, date = new Date()): string {
-  try {
-    const parts = new Intl.DateTimeFormat("en-CA", {
-      timeZone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).formatToParts(date);
-    const year = parts.find((part) => part.type === "year")?.value;
-    const month = parts.find((part) => part.type === "month")?.value;
-    const day = parts.find((part) => part.type === "day")?.value;
-    if (year && month && day) return `${year}-${month}-${day}`;
-  } catch {
-    // Invalid persisted timezone values are fail-safe: fall back to host date.
-  }
-  return dateOnly(date);
 }
 
 export function isValidTimeZone(value: string): boolean {
@@ -186,382 +127,6 @@ export function clockTimeToMinutes(value: string): number {
   const [hours, minutes] = value.split(":").map(Number);
   return (hours ?? 0) * 60 + (minutes ?? 0);
 }
-
-function addDaysToDateOnly(date: string, offset: number): string {
-  const value = new Date(`${date}T00:00:00.000Z`);
-  value.setUTCDate(value.getUTCDate() + offset);
-  return value.toISOString().slice(0, 10);
-}
-
-function defaultAvailability(timeZone = "Asia/Shanghai"): WorkspaceState["availability"] {
-  const today = dateOnlyInTimeZone(timeZone);
-  return Array.from({ length: PLAN_WINDOW_DAYS }, (_, index) => ({
-    date: addDaysToDateOnly(today, index),
-    minutes: DEFAULT_AVAILABILITY_MINUTES,
-  }));
-}
-
-function emptyWorkspace(): WorkspaceState {
-  return {
-    version: WORKSPACE_SCHEMA_VERSION,
-    updatedAt: now(),
-    planSource: "schedule",
-    planGenerationLease: undefined,
-    profile: {
-      id: "local-workspace",
-      displayName: "",
-      email: "",
-      school: "",
-      verified: false,
-      credits: 0,
-      examGoal: "在期末前完成一轮高频考点复习",
-      timezone: "Asia/Shanghai",
-      studyDayStart: DEFAULT_STUDY_DAY_START,
-      aiUsage: { inputTokens: 0, outputTokens: 0, requests: 0 },
-    },
-    courses: [],
-    availability: defaultAvailability("Asia/Shanghai"),
-    materials: [],
-    insights: [],
-    questions: [],
-    tasks: [],
-    sharedMaterials: [],
-    ledger: [],
-    documentAnalyses: {},
-    courseSyntheses: {},
-    assessmentAttempts: [],
-    knowledgeMastery: {},
-    practiceSessions: [],
-    auditLog: [],
-    sharedMaterialRecords: [],
-    sharedReports: [],
-    unlockGrants: [],
-    otpChallenges: [],
-    missedTasks: [],
-    processingJobs: [],
-    processingErrors: [],
-    hiddenInsights: [],
-    answerOverrides: {},
-  };
-}
-
-function clone<T>(value: T): T {
-  return JSON.parse(JSON.stringify(value)) as T;
-}
-
-function isWorkspaceState(value: unknown): value is WorkspaceState {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const candidate = value as Record<string, unknown>;
-  return (
-    candidate.version === WORKSPACE_SCHEMA_VERSION &&
-    Boolean(
-      candidate.profile &&
-      typeof candidate.profile === "object" &&
-      !Array.isArray(candidate.profile),
-    ) &&
-    Array.isArray(candidate.courses) &&
-    Array.isArray(candidate.materials)
-  );
-}
-
-function normalizeWorkspaceState(value: WorkspaceState): WorkspaceState {
-  const empty = emptyWorkspace();
-  const candidate = value as Partial<WorkspaceState>;
-  return {
-    ...empty,
-    ...candidate,
-    profile: {
-      ...empty.profile,
-      ...(candidate.profile && typeof candidate.profile === "object" ? candidate.profile : {}),
-    },
-    courses: Array.isArray(candidate.courses) ? candidate.courses : [],
-    availability: Array.isArray(candidate.availability)
-      ? candidate.availability
-      : empty.availability,
-    materials: Array.isArray(candidate.materials) ? candidate.materials : [],
-    insights: Array.isArray(candidate.insights) ? candidate.insights.map(normalizeInsight) : [],
-    questions: Array.isArray(candidate.questions) ? candidate.questions : [],
-    tasks: Array.isArray(candidate.tasks) ? candidate.tasks : [],
-    sharedMaterials: Array.isArray(candidate.sharedMaterials) ? candidate.sharedMaterials : [],
-    ledger: Array.isArray(candidate.ledger) ? candidate.ledger : [],
-    documentAnalyses: isRecord(candidate.documentAnalyses) ? candidate.documentAnalyses : {},
-    courseSyntheses: isRecord(candidate.courseSyntheses) ? candidate.courseSyntheses : {},
-    assessmentAttempts: Array.isArray(candidate.assessmentAttempts)
-      ? candidate.assessmentAttempts.map(normalizeAttempt)
-      : [],
-    knowledgeMastery: isRecord(candidate.knowledgeMastery)
-      ? (candidate.knowledgeMastery as WorkspaceState["knowledgeMastery"])
-      : {},
-    practiceSessions: Array.isArray(candidate.practiceSessions) ? candidate.practiceSessions : [],
-    auditLog: Array.isArray(candidate.auditLog) ? candidate.auditLog : [],
-    sharedMaterialRecords: Array.isArray(candidate.sharedMaterialRecords)
-      ? candidate.sharedMaterialRecords
-      : [],
-    sharedReports: Array.isArray(candidate.sharedReports) ? candidate.sharedReports : [],
-    unlockGrants: Array.isArray(candidate.unlockGrants) ? candidate.unlockGrants : [],
-    otpChallenges: Array.isArray(candidate.otpChallenges) ? candidate.otpChallenges : [],
-    missedTasks: Array.isArray(candidate.missedTasks) ? candidate.missedTasks : [],
-    processingJobs: Array.isArray(candidate.processingJobs) ? candidate.processingJobs : [],
-    processingErrors: Array.isArray(candidate.processingErrors) ? candidate.processingErrors : [],
-    hiddenInsights: Array.isArray(candidate.hiddenInsights)
-      ? candidate.hiddenInsights.filter((id): id is string => typeof id === "string")
-      : [],
-    answerOverrides: isRecord(candidate.answerOverrides)
-      ? (candidate.answerOverrides as WorkspaceState["answerOverrides"])
-      : {},
-  };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-
-function normalizeAttempt(value: AssessmentAttempt): AssessmentAttempt {
-  return {
-    ...value,
-    items: Array.isArray(value.items) ? value.items : [],
-    graded: Number.isFinite(value.graded) ? value.graded : value.total,
-  };
-}
-
-function normalizeInsight(value: Insight): Insight {
-  const frequency = Number.isFinite(value.frequency) ? Math.max(1, Math.round(value.frequency)) : 1;
-  const importance =
-    Number.isInteger(value.importance) && value.importance >= 1 && value.importance <= 5
-      ? value.importance
-      : Math.min(5, frequency);
-  const mastery = Number.isFinite(value.mastery) ? clamp(Math.round(value.mastery), 0, 100) : 0;
-  return { ...value, frequency, importance, mastery };
-}
-
-async function ensureDirectories(): Promise<void> {
-  await Promise.all([
-    mkdir(getWorkspaceDataDirectory(), { recursive: true }),
-    mkdir(getUploadsDirectory(), { recursive: true }),
-    mkdir(getSharedDirectory(), { recursive: true }),
-  ]);
-}
-
-async function readWorkspaceInternal(): Promise<WorkspaceState> {
-  await ensureDirectories();
-  const cached = await readCachedWorkspace();
-  if (cached) {
-    scheduleOrphanSweep();
-    return cached;
-  }
-  let state: WorkspaceState;
-  try {
-    const raw = await readFile(getStatePath(), "utf8");
-    const parsed = JSON.parse(raw) as unknown;
-    const upgraded = await upgradeWorkspaceIfNeeded(parsed, raw);
-    if (!isWorkspaceState(upgraded))
-      throw new WorkspaceStoreError(
-        "本地工作区数据格式无效。请备份 data/workspace.json 后重新启动。",
-        500,
-      );
-    state = normalizeWorkspaceState(upgraded);
-  } catch (error) {
-    if (!isNodeError(error, "ENOENT")) throw error;
-    state = emptyWorkspace();
-  }
-  await rememberWorkspaceState(state);
-  await reconcileUploadDirectoryOnce(state);
-  scheduleOrphanSweep();
-  return state;
-}
-
-async function readCachedWorkspace(): Promise<WorkspaceState | undefined> {
-  if (!stateCache) return undefined;
-  try {
-    const info = await stat(getStatePath());
-    if (info.mtimeMs === stateCache.mtimeMs && info.size === stateCache.size)
-      return stateCache.state;
-  } catch {
-    // 文件被外部删除或暂不可读：退回正常读取路径。
-  }
-  invalidateStateCache();
-  return undefined;
-}
-
-async function rememberWorkspaceState(state: WorkspaceState): Promise<void> {
-  try {
-    const info = await stat(getStatePath());
-    stateCache = { state, mtimeMs: info.mtimeMs, size: info.size };
-  } catch {
-    invalidateStateCache();
-  }
-}
-
-/**
- * 孤儿文件回收原来只在进程生命周期内跑一次，长期运行的实例不会发现中途产生的孤儿；
- * 现在改为最多每 10 分钟一次的后台清扫，并覆盖共享资料目录。
- */
-function scheduleOrphanSweep(): void {
-  if (orphanSweeper) return;
-  orphanSweeper = setInterval(() => {
-    void sweepOrphanUploads().catch(() => undefined);
-  }, ORPHAN_SWEEP_INTERVAL_MS);
-  orphanSweeper.unref?.();
-}
-
-export async function sweepOrphanUploads(): Promise<number> {
-  uploadReconciliation = undefined;
-  const state = await getWorkspace();
-  return reconcileUploadDirectory(state);
-}
-
-/**
- * 旧版本 JSON 在读取时就地迁移。迁移前把原文件保留为 workspace.v{N}.bak.json，
- * 迁移结果立即原子写回，之后的正常读写只看到新版本。
- */
-async function upgradeWorkspaceIfNeeded(parsed: unknown, raw: string): Promise<unknown> {
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return parsed;
-  const candidate = parsed as Record<string, unknown>;
-  const version = typeof candidate.version === "number" ? candidate.version : 1;
-  if (version >= WORKSPACE_SCHEMA_VERSION) return parsed;
-  const { state } = migrateWorkspaceRaw(candidate, WORKSPACE_SCHEMA_VERSION);
-  const backupPath = path.join(getWorkspaceDataDirectory(), `workspace.v${version}.bak.json`);
-  await writeFile(backupPath, raw, { encoding: "utf8", flag: "wx" }).catch((error: unknown) => {
-    if (!isNodeError(error, "EEXIST")) throw error;
-  });
-  await writeWorkspaceInternal(state as unknown as WorkspaceState);
-  return state;
-}
-
-function reconcileUploadDirectoryOnce(state: WorkspaceState): Promise<void> {
-  if (uploadReconciliation) return uploadReconciliation;
-  uploadReconciliation = reconcileUploadDirectory(state).then(
-    () => undefined,
-    () => undefined,
-  );
-  return uploadReconciliation;
-}
-
-async function reconcileUploadDirectory(state: WorkspaceState): Promise<number> {
-  const uploads = await sweepDirectory(
-    getUploadsDirectory(),
-    new Set(state.materials.map((material) => material.objectKey)),
-  );
-  const shared = await sweepDirectory(
-    getSharedDirectory(),
-    new Set(state.sharedMaterialRecords.map((record) => record.objectKey)),
-  );
-  return uploads + shared;
-}
-
-const UPLOAD_OBJECT_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(?:pdf|ppt|pptx|doc|docx|jpg|jpeg|png|webp)$/i;
-
-async function sweepDirectory(directory: string, referenced: Set<string>): Promise<number> {
-  let entries;
-  try {
-    entries = await readdir(directory, { withFileTypes: true });
-  } catch {
-    return 0;
-  }
-  const nowMs = Date.now();
-  let removed = 0;
-  await Promise.all(
-    entries.map(async (entry) => {
-      if (!entry.isFile()) return;
-      const isIncoming = entry.name.endsWith(".incoming");
-      const isOrphan = UPLOAD_OBJECT_PATTERN.test(entry.name) && !referenced.has(entry.name);
-      if (!isIncoming && !isOrphan) return;
-      const filePath = path.join(directory, entry.name);
-      try {
-        const info = await stat(filePath);
-        if (nowMs - info.mtimeMs < UPLOAD_ORPHAN_GRACE_MS) return;
-        await unlink(filePath);
-        removed += 1;
-      } catch {
-        // 已被其他清理流程或外部操作移除。
-      }
-    }),
-  );
-  return removed;
-}
-
-async function writeWorkspaceInternal(state: WorkspaceState): Promise<void> {
-  await ensureDirectories();
-  invalidateStateCache();
-  const statePath = getStatePath();
-  const temporaryPath = `${statePath}.${randomUUID()}.tmp`;
-  const handle = await open(temporaryPath, "wx");
-  try {
-    const serialized =
-      process.env.NODE_ENV === "production"
-        ? JSON.stringify(state)
-        : `${JSON.stringify(state, null, 2)}\n`;
-    await handle.writeFile(serialized, "utf8");
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  await rename(temporaryPath, statePath);
-  stateCache = undefined;
-  try {
-    const directory = await open(getWorkspaceDataDirectory(), "r");
-    try {
-      await directory.sync();
-    } finally {
-      await directory.close();
-    }
-  } catch {
-    // Windows 等环境可能不允许对目录 fsync，文件本身已经 sync + rename。
-  }
-}
-
-async function withStateFileLock<T>(operation: () => Promise<T>): Promise<T> {
-  await ensureDirectories();
-  const lockPath = `${getStatePath()}.lock`;
-  const deadline = Date.now() + 10_000;
-  while (true) {
-    try {
-      const handle = await open(lockPath, "wx");
-      try {
-        await handle.writeFile(`${process.pid}\n`, "utf8");
-        return await operation();
-      } finally {
-        await handle.close().catch(() => undefined);
-        await unlink(lockPath).catch(() => undefined);
-      }
-    } catch (error) {
-      if (!isNodeError(error, "EEXIST")) throw error;
-      if (Date.now() > deadline) throw new WorkspaceStoreError("工作区正忙，请稍后重试。", 503);
-      try {
-        const info = await stat(lockPath);
-        if (Date.now() - info.mtimeMs > STATE_LOCK_STALE_MS)
-          await unlink(lockPath).catch(() => undefined);
-      } catch {
-        // 锁文件可能刚被释放。
-      }
-      await new Promise((resolve) => setTimeout(resolve, 25));
-    }
-  }
-}
-
-/** Real read/write probe used by /api/health. It never touches user state. */
-export async function checkWorkspaceStorage(): Promise<void> {
-  await ensureDirectories();
-  const probePath = path.join(getWorkspaceDataDirectory(), `.health-${randomUUID()}.tmp`);
-  try {
-    await writeFile(probePath, "ok\n", { encoding: "utf8", flag: "wx" });
-    await readFile(probePath, "utf8");
-  } finally {
-    await unlink(probePath).catch(() => undefined);
-  }
-}
-
-function isNodeError(error: unknown, code: string): error is NodeJS.ErrnoException {
-  return Boolean(
-    error &&
-    typeof error === "object" &&
-    "code" in error &&
-    (error as NodeJS.ErrnoException).code === code,
-  );
-}
-
-const DEFAULT_UPLOAD_QUOTA_BYTES = 8 * 1024 * 1024 * 1024;
 
 async function assertUploadQuota(incomingBytes: number): Promise<void> {
   const limit = configuredUploadQuota();
@@ -614,8 +179,27 @@ export async function upsertProcessingJob(
 }
 
 /** 记录一次后台任务失败；同一任务只保留最新一条。 */
-export async function recordProcessingFailure(input: Omit<ProcessingFailure, "at">): Promise<void> {
+/**
+ * 记录一次后台任务失败；同一任务只保留最新一条。
+ *
+ * `onlyIfTargetExists`：目标实体（分析中的资料 / 被综合的课程）可能已在此任务
+ * 执行期间被删除。存在性检查与写入在同一个串行化 mutation 内完成，杜绝
+ * 「先检查后写入」与并发删除交错时为已删实体重新产生陈旧失败记录。
+ */
+export async function recordProcessingFailure(
+  input: Omit<ProcessingFailure, "at">,
+  options: { onlyIfTargetExists?: boolean } = {},
+): Promise<void> {
   await mutateWorkspaceConditionally((state) => {
+    if (options.onlyIfTargetExists) {
+      const targetExists =
+        input.type === "analyze"
+          ? state.materials.some((material) => material.id === input.targetId)
+          : input.type === "synthesize"
+            ? state.courses.some((course) => course.id === input.targetId)
+            : true; // plan 以整个工作区为目标，不存在“目标被删”。
+      if (!targetExists) return { changed: false, result: undefined };
+    }
     const message = input.message.trim().slice(0, 500) || "任务失败";
     const at = now();
     const existing = (state.processingErrors ??= []).find((item) => item.id === input.id);
@@ -722,11 +306,6 @@ export async function removeProcessingJob(id: string): Promise<void> {
   });
 }
 
-interface ConditionalWorkspaceMutation<T> {
-  changed: boolean;
-  result: T;
-}
-
 /** Exact, immutable inputs consumed by one AI plan-generation request. */
 export interface PlanGenerationContext {
   aiCourses: AiPlanCourse[];
@@ -739,55 +318,6 @@ export interface PlanGenerationReservation {
   runId: string;
   inputHash: string;
   context: PlanGenerationContext;
-}
-
-/**
- * Serialize a read/modify decision with normal writes, but persist only when
- * the mutator reports a real state change. This keeps read-triggered
- * maintenance from advancing updatedAt or rewriting the complete JSON file.
- */
-async function mutateWorkspaceConditionally<T>(
-  mutator: (
-    state: WorkspaceState,
-  ) => ConditionalWorkspaceMutation<T> | Promise<ConditionalWorkspaceMutation<T>>,
-): Promise<T> {
-  const run = writeTail.then(async () =>
-    withStateFileLock(async () => {
-      const state = await readWorkspaceInternal();
-      let mutation: ConditionalWorkspaceMutation<T>;
-      try {
-        mutation = await mutator(state);
-      } catch (error) {
-        // 失败的 mutation 可能已经改动了内存中的状态对象；缓存必须丢弃，
-        // 否则未持久化的半成品会留在下一次读取里。
-        invalidateStateCache();
-        throw error;
-      }
-      if (mutation.changed) {
-        state.updatedAt = now();
-        await writeWorkspaceInternal(state);
-      } else {
-        invalidateStateCache();
-      }
-      return mutation.result;
-    }),
-  );
-  writeTail = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  return run;
-}
-
-async function mutateWorkspace<T>(mutator: (state: WorkspaceState) => T | Promise<T>): Promise<T> {
-  return mutateWorkspaceConditionally(async (state) => ({
-    changed: true,
-    result: await mutator(state),
-  }));
-}
-
-export async function getWorkspace(): Promise<WorkspaceState> {
-  return clone(await readWorkspaceInternal());
 }
 
 /**
@@ -954,10 +484,7 @@ function effectiveAnswer(state: WorkspaceState, question: Question): string {
 }
 
 function configuredUploadQuota(): number {
-  const configured = process.env.FINALE_MAX_UPLOAD_BYTES?.trim();
-  const limit =
-    configured && /^\d+$/.test(configured) ? Number(configured) : DEFAULT_UPLOAD_QUOTA_BYTES;
-  return Number.isSafeInteger(limit) && limit > 0 ? limit : DEFAULT_UPLOAD_QUOTA_BYTES;
+  return uploadQuotaBytes();
 }
 
 /** 供 /api/health 与个人资料页展示的存储用量（不暴露路径）。 */
@@ -1466,6 +993,13 @@ export async function deleteCourse(id: string): Promise<WorkspaceState> {
   const workspace = await mutateWorkspace((state) => {
     const index = state.courses.findIndex((course) => course.id === id);
     if (index < 0) throw new WorkspaceStoreError("未找到课程。", 404);
+    // 捕获将被删除的考点/题目 id：它们携带的用户级覆盖键需要一并清理。
+    const removedInsightIds = state.insights
+      .filter((item) => item.courseId === id)
+      .map((item) => item.id);
+    const removedQuestionIds = state.questions
+      .filter((item) => item.courseId === id)
+      .map((item) => item.id);
     state.courses.splice(index, 1);
     state.materials = state.materials.filter((material) => material.courseId !== id);
     state.insights = state.insights.filter((item) => item.courseId !== id);
@@ -1475,6 +1009,27 @@ export async function deleteCourse(id: string): Promise<WorkspaceState> {
       (attempt) => attempt.courseId !== id,
     );
     delete state.courseSyntheses[id];
+    // 课程 id（randomUUID）永不复用，下面这些按课程/其资料索引的状态删除后
+    // 再无引用者：留着只会撑大 workspace.json 或在界面上显示已删课程的内容。
+    // 掌握度只由练习驱动，attempts 已随课程级联，孤儿桶没有任何语义。
+    delete state.knowledgeMastery[id];
+    state.missedTasks = state.missedTasks.filter((task) => task.courseId !== id);
+    state.practiceSessions = state.practiceSessions.filter((item) => item.courseId !== id);
+    if (removedInsightIds.length) {
+      const hidden = new Set(state.hiddenInsights ?? []);
+      for (const insightId of removedInsightIds) hidden.delete(insightId);
+      state.hiddenInsights = [...hidden];
+    }
+    if (removedQuestionIds.length && state.answerOverrides) {
+      for (const questionId of removedQuestionIds) delete state.answerOverrides[questionId];
+    }
+    const deadJobIds = new Set<string>([
+      ...owned.map((material) => `analyze:${material.id}`),
+      `synthesize:${id}`,
+    ]);
+    state.processingErrors = (state.processingErrors ?? []).filter(
+      (item) => !deadJobIds.has(item.id),
+    );
     for (const material of owned) delete state.documentAnalyses[material.id];
     appendAudit(state, "course.deleted", id, { materials: owned.length });
     rebuildTasksInState(state);
@@ -1818,6 +1373,9 @@ export async function saveDocumentAnalysis(
 
     state.insights = state.insights.filter((item) => !item.id.startsWith(`material-${id}-`));
     state.questions = state.questions.filter((item) => !item.id.startsWith(`material-${id}-`));
+    // 本次分析按位置型 id 重建了考点/题目空间：旧内容上的用户决定必须一并清除，
+    // 否则会错误作用于同下标的新内容。
+    purgeMaterialScopedUserOverrides(state, id);
     const keyPointTitles = new Map(analysis.keyPoints.map((point) => [point.id, point.title]));
     state.insights.push(
       ...analysis.keyPoints.map((point, index): Insight => ({
@@ -1879,6 +1437,9 @@ export async function saveCourseSynthesis(
     state.questions = state.questions.filter(
       (item) => !item.id.startsWith(`synthesis-${courseId}-`),
     );
+    // 重新综合按位置型 id 重建综合考点/题目空间（本路径不经过 invalidateCourseSynthesis）：
+    // 旧综合内容上的忽略与答案修正必须随旧内容一并清除，不得绑定同下标的新内容。
+    purgeSynthesisScopedUserOverrides(state, courseId);
     const analyzedCount = Math.max(
       1,
       state.materials.filter(
@@ -1985,6 +1546,17 @@ export async function deleteStoredMaterial(id: string): Promise<WorkspaceState> 
     invalidateCourseSynthesis(state, removed.courseId);
     state.insights = state.insights.filter((item) => !item.id.startsWith(`material-${id}-`));
     state.questions = state.questions.filter((item) => !item.id.startsWith(`material-${id}-`));
+    // 资料删除后其位置型 id 空间全部作废（重新上传会生成新的 material id），
+    // 用户级覆盖键随之清除，避免死键残留。
+    purgeMaterialScopedUserOverrides(state, id);
+    // 资料自身的后台失败记录只服务于这张资料卡，随删随清。
+    // 课程级 synthesize:{courseId} 记录同样随删：本次删除已使课程综合失效
+    // （invalidateCourseSynthesis），旧错误描述的是针对旧分析集合的那次已废弃尝试，
+    // 且 recordProcessingFailure 按 id 覆盖写入——下一次综合失败会写入最新错误，
+    // 成功则自动清除，这里不会丢失任何无法再生的信息。
+    state.processingErrors = (state.processingErrors ?? []).filter(
+      (item) => item.id !== `analyze:${id}` && item.id !== `synthesize:${removed.courseId}`,
+    );
     appendAudit(state, "material.deleted", id);
     refreshCourseWeights(state, removed.courseId);
     rebuildTasksInState(state);
@@ -2669,10 +2241,60 @@ function formatEvidence(evidence: { label: string; location: string }): string {
   return [evidence.label, evidence.location].filter(Boolean).join(" · ") || "上传资料";
 }
 
+/**
+ * 综合考点/题目 id（synthesis-{courseId}-point/question-{index}）与物级同样
+ * 是位置型：重新综合会按模型输出顺序重建同一批 id，但内容与顺序由模型重新给出。
+ * 针对旧综合内容的用户决定不得绑定到同下标的新内容：
+ * - 旧 hiddenInsights 键会把新综合考点从 UI、练习池与计划中静默移除，
+ *   且死键无法通过 API 解除（setInsightHidden 要求考点存在）；
+ * - 旧 answerOverrides 键会经 effectiveAnswer 成为新题的判分答案，
+ *   回答新题的正确答案反而被判错。
+ * 因此综合内容被销毁的每个位置都必须随之一并清除：
+ * - invalidateCourseSynthesis：重分析/删资料使综合失效；
+ * - saveCourseSynthesis：直接重新综合不经过失效路径，旧内容在同一个 mutation
+ *   内被同 id 的新内容替换。
+ * 只影响 synthesis-{courseId}- 作用域的用户决定；物级键、掌握度与练习历史
+ * 均不触碰。
+ */
+function purgeSynthesisScopedUserOverrides(state: WorkspaceState, courseId: string): void {
+  if (state.hiddenInsights?.length) {
+    state.hiddenInsights = state.hiddenInsights.filter(
+      (insightId) => !insightId.startsWith(`synthesis-${courseId}-`),
+    );
+  }
+  if (state.answerOverrides) {
+    for (const questionId of Object.keys(state.answerOverrides)) {
+      if (questionId.startsWith(`synthesis-${courseId}-`)) delete state.answerOverrides[questionId];
+    }
+  }
+}
+
+/**
+ * 位置型 id（material-{id}-point/question-{index}）在重新分析时会按相同规则再生，
+ * 但内容与顺序由模型重新给出：旧的用户决定（忽略考点/修正答案）属于旧内容，
+ * 保留会错误作用于重新生成的不同内容（新考点被静默隐藏、新题按旧修正判分）。
+ * 因此在 id 空间被重建（重新分析）或作废（删除资料）时，必须随之清除。
+ */
+function purgeMaterialScopedUserOverrides(state: WorkspaceState, materialId: string): void {
+  if (state.hiddenInsights?.length) {
+    state.hiddenInsights = state.hiddenInsights.filter(
+      (insightId) => !insightId.startsWith(`material-${materialId}-`),
+    );
+  }
+  if (state.answerOverrides) {
+    for (const questionId of Object.keys(state.answerOverrides)) {
+      if (questionId.startsWith(`material-${materialId}-`))
+        delete state.answerOverrides[questionId];
+    }
+  }
+}
+
 function invalidateCourseSynthesis(state: WorkspaceState, courseId: string): void {
   delete state.courseSyntheses[courseId];
   state.insights = state.insights.filter((item) => !item.id.startsWith(`synthesis-${courseId}-`));
   state.questions = state.questions.filter((item) => !item.id.startsWith(`synthesis-${courseId}-`));
+  // 综合内容在此销毁：其上的用户忽略与答案修正随内容一同失效。
+  purgeSynthesisScopedUserOverrides(state, courseId);
 }
 
 function refreshCourseWeights(state: WorkspaceState, courseId: string): void {
@@ -2858,10 +2480,6 @@ function taskCompletionIdentity(task: StudyTask): string {
   return [task.courseId, task.date, task.start, task.duration, task.type, task.title].join(
     "\u0001",
   );
-}
-
-function clamp(value: number, lower: number, upper: number): number {
-  return Math.max(lower, Math.min(upper, value));
 }
 
 export class CommunityStoreError extends WorkspaceStoreError {

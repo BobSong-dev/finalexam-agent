@@ -1,23 +1,18 @@
-import { NextRequest, NextResponse } from "next/server";
-import {
-  WorkspaceStoreError,
-  setQuestionAnswerOverride,
-  toPublicWorkspace,
-} from "@/lib/workspace-store";
-import { assertSameOrigin, enforceRateLimit, securityErrorResponse } from "@/lib/http-security";
+import { NextResponse } from "next/server";
+import { withRoute } from "@/lib/route-kit";
+import { setQuestionAnswerOverride, toPublicWorkspace } from "@/lib/workspace-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-interface DynamicRouteContext {
-  params: Promise<{ id: string }>;
-}
-
 /** 修正某道题的正确答案；之后的判分与错题回顾都以修正值为准。 */
-export async function PATCH(request: NextRequest, context: DynamicRouteContext) {
-  try {
-    assertSameOrigin(request);
-    enforceRateLimit(request, "question-answer-update", 60);
+export const PATCH = withRoute<RouteContext<"/api/questions/[id]/answer">>(
+  {
+    origin: "same",
+    fallback: "答案修正失败，请稍后重试。",
+    limit: { scope: "question-answer-update", max: 60 },
+  },
+  async (request, context) => {
     const { id } = await context.params;
     const body: unknown = await request.json().catch(() => undefined);
     if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -31,12 +26,5 @@ export async function PATCH(request: NextRequest, context: DynamicRouteContext) 
     return NextResponse.json(toPublicWorkspace(workspace), {
       headers: { "Cache-Control": "no-store" },
     });
-  } catch (error) {
-    const security = securityErrorResponse(error);
-    if (security) return security;
-    if (error instanceof WorkspaceStoreError) {
-      return NextResponse.json({ error: error.message }, { status: error.status });
-    }
-    return NextResponse.json({ error: "答案修正失败，请稍后重试。" }, { status: 500 });
-  }
-}
+  },
+);

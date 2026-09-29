@@ -1,15 +1,27 @@
-import { NextRequest, NextResponse } from "next/server";
-import { AuthError, verifyEmailOtp } from "@/lib/auth-store";
-import { assertSameOrigin, enforceRateLimit, securityErrorResponse } from "@/lib/http-security";
+import { NextResponse } from "next/server";
+import { withRoute } from "@/lib/route-kit";
+import { verifyEmailOtp } from "@/lib/auth-store";
 import { WorkspaceStoreError, toPublicWorkspace } from "@/lib/workspace-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function POST(request: NextRequest) {
-  try {
-    assertSameOrigin(request);
-    enforceRateLimit(request, "auth-otp-verify", 12, 15 * 60_000);
+export const POST = withRoute(
+  {
+    origin: "same",
+    fallback: "验证码校验失败，请稍后重试。",
+    limit: { scope: "auth-otp-verify", max: 12, windowMs: 15 * 60_000 },
+    // consumeOtpChallenge 的过期/错误/耗尽以 WorkspaceStoreError 表达，
+    // 这里给它加上 verify 专属的稳定 code；security/capacity 错误到不了这里。
+    mapError: (error) =>
+      error instanceof WorkspaceStoreError
+        ? NextResponse.json(
+            { error: error.message, code: "OTP_CHALLENGE_REJECTED" },
+            { status: error.status },
+          )
+        : undefined,
+  },
+  async (request) => {
     const body: unknown = await request.json().catch(() => undefined);
     if (!body || typeof body !== "object" || Array.isArray(body))
       return NextResponse.json({ error: "email 和 code 为必填项。" }, { status: 400 });
@@ -23,22 +35,5 @@ export async function POST(request: NextRequest) {
       },
       { headers: { "Cache-Control": "no-store" } },
     );
-  } catch (error) {
-    const security = securityErrorResponse(error);
-    if (security) return security;
-    if (error instanceof AuthError)
-      return NextResponse.json(
-        { error: error.message, code: error.code },
-        { status: error.status },
-      );
-    // consumeOtpChallenge surfaces expired/incorrect/exhausted challenges as
-    // WorkspaceStoreError; keep its status code instead of masking it as 400
-    // and never leak raw runtime messages to the browser.
-    if (error instanceof WorkspaceStoreError)
-      return NextResponse.json(
-        { error: error.message, code: "OTP_CHALLENGE_REJECTED" },
-        { status: error.status },
-      );
-    return NextResponse.json({ error: "验证码校验失败，请稍后重试。" }, { status: 500 });
-  }
-}
+  },
+);

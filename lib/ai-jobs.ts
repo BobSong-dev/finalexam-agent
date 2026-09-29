@@ -183,12 +183,17 @@ async function runMaterialAnalysis(
         "AI 分析失败，可检查配置后重试。",
         message,
       ).catch(() => undefined);
-    await recordProcessingFailure({
-      id: jobId,
-      type: "analyze",
-      targetId: materialId,
-      message,
-    }).catch(() => undefined);
+    // onlyIfTargetExists：资料可能在任务执行期间被删除；删除路径已清理旧记录，
+    // 这里避免为不存在的资料重新写回失败记录污染 UI。
+    await recordProcessingFailure(
+      {
+        id: jobId,
+        type: "analyze",
+        targetId: materialId,
+        message,
+      },
+      { onlyIfTargetExists: true },
+    ).catch(() => undefined);
   } finally {
     await removeProcessingJob(jobId).catch(() => undefined);
     release?.();
@@ -242,12 +247,16 @@ async function runCourseSynthesis(courseId: string, request: BackgroundAiRequest
     await clearProcessingFailure(jobId).catch(() => undefined);
   } catch (error) {
     // 综合失败不改已有综合结果，但必须留下可见的原因（旧实现静默丢弃了它）。
-    await recordProcessingFailure({
-      id: jobId,
-      type: "synthesize",
-      targetId: courseId,
-      message: errorMessage(error, "课程综合失败，请稍后重试。"),
-    }).catch(() => undefined);
+    // onlyIfTargetExists：课程可能在综合执行期间被删除，此时不留陈旧记录。
+    await recordProcessingFailure(
+      {
+        id: jobId,
+        type: "synthesize",
+        targetId: courseId,
+        message: errorMessage(error, "课程综合失败，请稍后重试。"),
+      },
+      { onlyIfTargetExists: true },
+    ).catch(() => undefined);
   } finally {
     await removeProcessingJob(jobId).catch(() => undefined);
     release?.();

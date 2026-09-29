@@ -341,11 +341,15 @@ export default function HomeClient({
           modals.setCourseDraft((current) => ({ ...current, ...patch }))
         }
         onSubmitCourse={() => {
-          void actions.saveCourse(modals.courseDraft, modals.editingCourseId).then((createdId) => {
+          // closeCourseForm 会重置 editingCourseId，先捕获本次是创建还是编辑。
+          const editing = Boolean(modals.editingCourseId);
+          void actions.saveCourse(modals.courseDraft, modals.editingCourseId).then((savedId) => {
+            // 保存失败时返回 undefined：保留表单与已填草稿，让用户修正后重试。
+            if (!savedId) return;
             modals.closeCourseForm();
-            if (createdId) {
-              selection.setSelectedCourseId(createdId);
-              selection.navigate("资料分析", createdId);
+            if (!editing) {
+              selection.setSelectedCourseId(savedId);
+              selection.navigate("资料分析", savedId);
             }
           });
         }}

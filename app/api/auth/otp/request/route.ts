@@ -1,14 +1,17 @@
-import { NextRequest, NextResponse } from "next/server";
-import { requestEmailOtp, AuthError } from "@/lib/auth-store";
-import { assertSameOrigin, enforceRateLimit, securityErrorResponse } from "@/lib/http-security";
+import { NextResponse } from "next/server";
+import { withRoute } from "@/lib/route-kit";
+import { requestEmailOtp } from "@/lib/auth-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function POST(request: NextRequest) {
-  try {
-    assertSameOrigin(request);
-    enforceRateLimit(request, "auth-otp-request", 5, 15 * 60_000);
+export const POST = withRoute(
+  {
+    origin: "same",
+    fallback: "验证码请求无法完成，请稍后重试。",
+    limit: { scope: "auth-otp-request", max: 5, windowMs: 15 * 60_000 },
+  },
+  async (request) => {
     const body: unknown = await request.json().catch(() => undefined);
     const email =
       body && typeof body === "object" && !Array.isArray(body)
@@ -24,14 +27,5 @@ export async function POST(request: NextRequest) {
       },
       { headers: { "Cache-Control": "no-store" } },
     );
-  } catch (error) {
-    const security = securityErrorResponse(error);
-    if (security) return security;
-    if (error instanceof AuthError)
-      return NextResponse.json(
-        { error: error.message, code: error.code },
-        { status: error.status },
-      );
-    return NextResponse.json({ error: "验证码请求无法完成，请稍后重试。" }, { status: 500 });
-  }
-}
+  },
+);

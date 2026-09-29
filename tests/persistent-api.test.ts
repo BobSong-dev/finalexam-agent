@@ -147,6 +147,21 @@ test("persistent API validates inputs, hides storage internals, and invalidates 
     );
     assert.equal(afterTypeErrors.auditLog.length, beforeTypeErrors.auditLog.length);
 
+    // 畸形 JSON 路由级契约：json().catch(() => undefined) 后走 isRecord 400。
+    // 若 wrapper 迁移改动了 parse 语义或 400 文案，这条会失败。
+    const malformedPatch = await patchWorkspace(
+      new NextRequest("http://localhost/api/workspace", {
+        method: "PATCH",
+        body: "{not-valid-json",
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    assert.equal(malformedPatch.status, 400);
+    assert.equal(
+      ((await malformedPatch.json()) as { error: string }).error,
+      "工作区更新必须是 JSON 对象。",
+    );
+
     const beforeInvalidPatch = await readWorkspace();
     const invalidCombinedPatch = await patchWorkspace(
       new NextRequest("http://localhost/api/workspace", {

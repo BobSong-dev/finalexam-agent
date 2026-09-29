@@ -5,6 +5,13 @@ import { createReadStream } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import {
+  allowCustomBaseUrl,
+  allowUnauthenticatedServerKey,
+  openaiBaseUrlRaw,
+  openaiModelRaw,
+  serverAiApiKey,
+} from "./config";
 import type { ResponseInputContent } from "openai/resources/responses/responses";
 import { extractText } from "unpdf";
 import { extractOfficeText } from "./office-extract";
@@ -256,9 +263,7 @@ export class AiAnalysisError extends Error {
 }
 
 export function getServerAiStatus() {
-  const configured = Boolean(
-    (process.env.OPENAI_API_KEY || process.env.AI_API_KEY) && canUseUnauthenticatedServerKey(),
-  );
+  const configured = Boolean(serverAiApiKey() && canUseUnauthenticatedServerKey());
   return {
     configured,
     source: configured ? ("environment" as const) : ("none" as const),
@@ -290,7 +295,7 @@ function resolveApiKey(requestKey?: string | null): ResolvedApiKey {
       throw new AiAnalysisError("AI API Key 格式无效。", 400);
     return { apiKey: sessionKey, source: "session" };
   }
-  const serverKey = process.env.OPENAI_API_KEY?.trim() || process.env.AI_API_KEY?.trim();
+  const serverKey = serverAiApiKey();
   if (!serverKey) {
     throw new AiAnalysisError(
       "尚未配置 OpenAI API Key。请在 AI 设置中输入会话 Key，或在 .env.local 配置 OPENAI_API_KEY。",
@@ -313,7 +318,7 @@ function resolveApiKey(requestKey?: string | null): ResolvedApiKey {
  */
 function resolveRequestBaseUrl(requestBaseUrl?: string | null): string | undefined {
   const requestScopedUrl = requestBaseUrl?.trim();
-  const rawUrl = requestScopedUrl || process.env.OPENAI_BASE_URL?.trim();
+  const rawUrl = requestScopedUrl || openaiBaseUrlRaw();
   if (!rawUrl) return undefined;
   // An operator-controlled environment URL is not a browser-controlled SSRF
   // input. Only session-provided endpoints need the production opt-in.
@@ -390,13 +395,13 @@ export function resolveAiRequestConfig({
 
 function allowedModels(): Set<string> {
   const models = new Set<string>(AI_MODELS);
-  const configured = process.env.OPENAI_MODEL?.trim();
+  const configured = openaiModelRaw();
   if (configured && MODEL_IDENTIFIER_PATTERN.test(configured)) models.add(configured);
   return models;
 }
 
 export function resolveModel(requestedModel?: string | null): AiModel {
-  const selected = requestedModel?.trim() || process.env.OPENAI_MODEL?.trim() || getDefaultModel();
+  const selected = requestedModel?.trim() || openaiModelRaw() || getDefaultModel();
   if (!MODEL_IDENTIFIER_PATTERN.test(selected)) {
     throw new AiAnalysisError(
       "模型名只能包含字母、数字、点、下划线、连字符、冒号或斜杠，且最多 128 个字符。",
@@ -429,19 +434,16 @@ export async function pinCustomUpstream(
 }
 
 function getDefaultModel(): AiModel {
-  const configured = process.env.OPENAI_MODEL?.trim();
+  const configured = openaiModelRaw();
   return configured && MODEL_IDENTIFIER_PATTERN.test(configured) ? configured : "gpt-5-mini";
 }
 
 function canUseUnauthenticatedServerKey(): boolean {
-  return (
-    process.env.NODE_ENV !== "production" ||
-    process.env.AI_ALLOW_UNAUTHENTICATED_SERVER_KEY === "true"
-  );
+  return allowUnauthenticatedServerKey();
 }
 
 function canUseCustomBaseUrl(): boolean {
-  return process.env.NODE_ENV !== "production" || process.env.AI_ALLOW_CUSTOM_BASE_URL === "true";
+  return allowCustomBaseUrl();
 }
 
 function normalizedHostname(hostname: string): string {

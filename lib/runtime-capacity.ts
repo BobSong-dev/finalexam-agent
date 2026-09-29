@@ -1,5 +1,7 @@
 import "server-only";
 
+import { aiConcurrencyValue } from "./config";
+
 const DEFAULT_UPLOAD_LIMIT = 1;
 const DEFAULT_AI_LIMIT = 1;
 
@@ -107,17 +109,12 @@ const runtimeGlobal = globalThis as typeof globalThis & {
   __finalePools?: { upload: Semaphore; ai: Semaphore };
 };
 
-function positiveInt(value: string | undefined, fallback: number): number {
-  const trimmed = value?.trim();
-  if (!trimmed || !/^\d+$/.test(trimmed)) return fallback;
-  const parsed = Number(trimmed);
-  return Number.isSafeInteger(parsed) && parsed > 0 && parsed <= 16 ? parsed : fallback;
-}
-
+// 首次 pools() 时读取一次 FINALE_AI_CONCURRENCY 并冻结在 pool 实例上；
+// 解析规则（1–16、非法回退）集中在 lib/config 的 aiConcurrencyValue。
 function pools() {
   return (runtimeGlobal.__finalePools ??= {
     upload: new Semaphore(DEFAULT_UPLOAD_LIMIT),
-    ai: new Semaphore(positiveInt(process.env.FINALE_AI_CONCURRENCY, DEFAULT_AI_LIMIT)),
+    ai: new Semaphore(aiConcurrencyValue(DEFAULT_AI_LIMIT)),
   });
 }
 

@@ -1,18 +1,17 @@
-import { NextRequest, NextResponse } from "next/server";
-import {
-  CommunityStoreError,
-  unlockSharedMaterial,
-  toPublicWorkspace,
-} from "@/lib/workspace-store";
-import { assertSameOrigin, enforceRateLimit, securityErrorResponse } from "@/lib/http-security";
+import { NextResponse } from "next/server";
+import { withRoute } from "@/lib/route-kit";
+import { unlockSharedMaterial, toPublicWorkspace } from "@/lib/workspace-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function POST(request: NextRequest) {
-  try {
-    assertSameOrigin(request);
-    enforceRateLimit(request, "community-unlock", 30);
+export const POST = withRoute(
+  {
+    origin: "same",
+    fallback: "资料解锁失败，请稍后重试。",
+    limit: { scope: "community-unlock", max: 30 },
+  },
+  async (request) => {
     const body: unknown = await request.json().catch(() => undefined);
     const materialId =
       body && typeof body === "object" && !Array.isArray(body)
@@ -25,14 +24,5 @@ export async function POST(request: NextRequest) {
       { unlocked: true, material: result.material, workspace: toPublicWorkspace(result.workspace) },
       { headers: { "Cache-Control": "private, no-store" } },
     );
-  } catch (error) {
-    const security = securityErrorResponse(error);
-    if (security) return security;
-    if (error instanceof CommunityStoreError)
-      return NextResponse.json(
-        { error: error.message, code: error.code },
-        { status: error.status },
-      );
-    return NextResponse.json({ error: "资料解锁失败，请稍后重试。" }, { status: 500 });
-  }
-}
+  },
+);

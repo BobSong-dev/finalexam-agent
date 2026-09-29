@@ -7,8 +7,9 @@ import {
   resolveModel,
 } from "@/lib/ai-analysis";
 import { enqueueMaterialAnalysis, isAiRuntimeShuttingDown } from "@/lib/ai-jobs";
-import { assertSameOrigin, enforceRateLimit, securityErrorResponse } from "@/lib/http-security";
-import { aiPool, runtimeCapacityErrorResponse } from "@/lib/runtime-capacity";
+import { assertSameOrigin, enforceRateLimit } from "@/lib/http-security";
+import { toErrorResponse } from "@/lib/route-kit";
+import { aiPool } from "@/lib/runtime-capacity";
 import {
   WorkspaceStoreError,
   beginMaterialAnalysis,
@@ -140,10 +141,7 @@ export async function POST(
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
-    const security = securityErrorResponse(error);
-    if (security) return security;
-    const capacity = runtimeCapacityErrorResponse(error);
-    if (capacity) return capacity;
+    // 失败副作用保留在 route 内：先把净化后的原因写回资料失败状态，再走统一错误映射。
     // Never persist a raw runtime/provider error: it can include local paths
     // or implementation details that later appear in the public workspace.
     const message =
@@ -158,17 +156,8 @@ export async function POST(
         message,
       ).catch(() => undefined);
     }
-    return errorResponse(error);
+    return toErrorResponse(error, "AI 分析请求无法完成，请检查请求地址、Key 和网络后重试。");
   } finally {
     releaseCapacity?.();
   }
-}
-
-function errorResponse(error: unknown) {
-  if (error instanceof AiAnalysisError || error instanceof WorkspaceStoreError)
-    return NextResponse.json({ error: error.message }, { status: error.status });
-  return NextResponse.json(
-    { error: "AI 分析请求无法完成，请检查请求地址、Key 和网络后重试。" },
-    { status: 500 },
-  );
 }

@@ -1,0 +1,550 @@
+import "server-only";
+
+import { randomUUID } from "node:crypto";
+import { mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { dataDirectoryInput } from "../config";
+import { migrateWorkspaceRaw } from "../workspace-migrations";
+import { WORKSPACE_SCHEMA_VERSION } from "../workspace-types";
+import type { WorkspaceState, AssessmentAttempt } from "../workspace-types";
+import type { Insight } from "../types";
+
+/** Batch 0a 随 emptyWorkspace 一并迁入的领域默认值（profile 侧也引用）。 */
+export const DEFAULT_STUDY_DAY_START = "18:30";
+
+export function clamp(value: number, lower: number, upper: number): number {
+  return Math.max(lower, Math.min(upper, value));
+}
+
+/**
+ * Batch 0a（P2）：从 workspace-store 机械抽取的最小 persistence closure。
+ * 逐字搬家（锚点 + 括号配平脚本生成），无行为修改。
+ *
+ * 唯一性约束：writeTail / stateCache / uploadReconciliation / orphanSweeper
+ * 四个模块级可变状态只允许存在于本文件。域模块（及过渡态的 workspace-store）
+ * 一律从这里 import 读写原语，禁止复制状态或包装出第二份。
+ *
+ * 本文件禁止 import 任何 domain 模块与 workspace-store 本身。
+ */
+
+const STATE_FILENAME = "workspace.json";
+
+const UPLOAD_DIRECTORY = "uploads";
+
+export const DEFAULT_AVAILABILITY_MINUTES = 120;
+
+export const PLAN_WINDOW_DAYS = 7;
+
+export const UPLOAD_ORPHAN_GRACE_MS = 120_000;
+
+const STATE_LOCK_STALE_MS = 30_000;
+
+const ORPHAN_SWEEP_INTERVAL_MS = 10 * 60_000;
+
+let writeTail: Promise<void> = Promise.resolve();
+let uploadReconciliation: Promise<void> | undefined;
+let orphanSweeper: NodeJS.Timeout | undefined;
+
+/**
+ * 进程内读取缓存。每次 getWorkspace 都重新读盘 + 解析整份 JSON，在 2 秒轮询下
+ * 会变成持续的全量 IO；这里用 mtime/size 判断文件是否真的变了。
+ */
+let stateCache: { state: WorkspaceState; mtimeMs: number; size: number } | undefined;
+
+function invalidateStateCache(): void {
+  stateCache = undefined;
+}
+
+export class WorkspaceStoreError extends Error {
+  constructor(
+    message: string,
+    readonly status = 400,
+  ) {
+    super(message);
+    this.name = "WorkspaceStoreError";
+  }
+}
+
+export function getWorkspaceDataDirectory(): string {
+  // The data root is deliberately configurable for self-hosting. It is used
+  // only by Node runtime route handlers, never bundled into a client asset.
+  return path.resolve(
+    /* turbopackIgnore: true */ dataDirectoryInput() || path.join(process.cwd(), "data"),
+  );
+}
+
+export function getStatePath(): string {
+  return path.join(getWorkspaceDataDirectory(), STATE_FILENAME);
+}
+
+export function getUploadsDirectory(): string {
+  return path.join(getWorkspaceDataDirectory(), UPLOAD_DIRECTORY);
+}
+
+export function getSharedDirectory(): string {
+  return path.join(getWorkspaceDataDirectory(), UPLOAD_DIRECTORY, "shared");
+}
+
+export function now(): string {
+  return new Date().toISOString();
+}
+
+function dateOnly(date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Calendar date "today" in a named IANA timezone. The self-hosted runtime may
+ * run in a different timezone than the learner (Docker defaults to UTC), so
+ * the plan window must roll at the learner's midnight, not the host's.
+ */
+export function dateOnlyInTimeZone(timeZone: string, date = new Date()): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(date);
+    const year = parts.find((part) => part.type === "year")?.value;
+    const month = parts.find((part) => part.type === "month")?.value;
+    const day = parts.find((part) => part.type === "day")?.value;
+    if (year && month && day) return `${year}-${month}-${day}`;
+  } catch {
+    // Invalid persisted timezone values are fail-safe: fall back to host date.
+  }
+  return dateOnly(date);
+}
+
+export function addDaysToDateOnly(date: string, offset: number): string {
+  const value = new Date(`${date}T00:00:00.000Z`);
+  value.setUTCDate(value.getUTCDate() + offset);
+  return value.toISOString().slice(0, 10);
+}
+
+export function defaultAvailability(timeZone = "Asia/Shanghai"): WorkspaceState["availability"] {
+  const today = dateOnlyInTimeZone(timeZone);
+  return Array.from({ length: PLAN_WINDOW_DAYS }, (_, index) => ({
+    date: addDaysToDateOnly(today, index),
+    minutes: DEFAULT_AVAILABILITY_MINUTES,
+  }));
+}
+
+export function emptyWorkspace(): WorkspaceState {
+  return {
+    version: WORKSPACE_SCHEMA_VERSION,
+    updatedAt: now(),
+    planSource: "schedule",
+    planGenerationLease: undefined,
+    profile: {
+      id: "local-workspace",
+      displayName: "",
+      email: "",
+      school: "",
+      verified: false,
+      credits: 0,
+      examGoal: "在期末前完成一轮高频考点复习",
+      timezone: "Asia/Shanghai",
+      studyDayStart: DEFAULT_STUDY_DAY_START,
+      aiUsage: { inputTokens: 0, outputTokens: 0, requests: 0 },
+    },
+    courses: [],
+    availability: defaultAvailability("Asia/Shanghai"),
+    materials: [],
+    insights: [],
+    questions: [],
+    tasks: [],
+    sharedMaterials: [],
+    ledger: [],
+    documentAnalyses: {},
+    courseSyntheses: {},
+    assessmentAttempts: [],
+    knowledgeMastery: {},
+    practiceSessions: [],
+    auditLog: [],
+    sharedMaterialRecords: [],
+    sharedReports: [],
+    unlockGrants: [],
+    otpChallenges: [],
+    missedTasks: [],
+    processingJobs: [],
+    processingErrors: [],
+    hiddenInsights: [],
+    answerOverrides: {},
+  };
+}
+
+export function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+export function isWorkspaceState(value: unknown): value is WorkspaceState {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    candidate.version === WORKSPACE_SCHEMA_VERSION &&
+    Boolean(
+      candidate.profile &&
+      typeof candidate.profile === "object" &&
+      !Array.isArray(candidate.profile),
+    ) &&
+    Array.isArray(candidate.courses) &&
+    Array.isArray(candidate.materials)
+  );
+}
+
+export function normalizeWorkspaceState(value: WorkspaceState): WorkspaceState {
+  const empty = emptyWorkspace();
+  const candidate = value as Partial<WorkspaceState>;
+  return {
+    ...empty,
+    ...candidate,
+    profile: {
+      ...empty.profile,
+      ...(candidate.profile && typeof candidate.profile === "object" ? candidate.profile : {}),
+    },
+    courses: Array.isArray(candidate.courses) ? candidate.courses : [],
+    availability: Array.isArray(candidate.availability)
+      ? candidate.availability
+      : empty.availability,
+    materials: Array.isArray(candidate.materials) ? candidate.materials : [],
+    insights: Array.isArray(candidate.insights) ? candidate.insights.map(normalizeInsight) : [],
+    questions: Array.isArray(candidate.questions) ? candidate.questions : [],
+    tasks: Array.isArray(candidate.tasks) ? candidate.tasks : [],
+    sharedMaterials: Array.isArray(candidate.sharedMaterials) ? candidate.sharedMaterials : [],
+    ledger: Array.isArray(candidate.ledger) ? candidate.ledger : [],
+    documentAnalyses: isRecord(candidate.documentAnalyses) ? candidate.documentAnalyses : {},
+    courseSyntheses: isRecord(candidate.courseSyntheses) ? candidate.courseSyntheses : {},
+    assessmentAttempts: Array.isArray(candidate.assessmentAttempts)
+      ? candidate.assessmentAttempts.map(normalizeAttempt)
+      : [],
+    knowledgeMastery: isRecord(candidate.knowledgeMastery)
+      ? (candidate.knowledgeMastery as WorkspaceState["knowledgeMastery"])
+      : {},
+    practiceSessions: Array.isArray(candidate.practiceSessions) ? candidate.practiceSessions : [],
+    auditLog: Array.isArray(candidate.auditLog) ? candidate.auditLog : [],
+    sharedMaterialRecords: Array.isArray(candidate.sharedMaterialRecords)
+      ? candidate.sharedMaterialRecords
+      : [],
+    sharedReports: Array.isArray(candidate.sharedReports) ? candidate.sharedReports : [],
+    unlockGrants: Array.isArray(candidate.unlockGrants) ? candidate.unlockGrants : [],
+    otpChallenges: Array.isArray(candidate.otpChallenges) ? candidate.otpChallenges : [],
+    missedTasks: Array.isArray(candidate.missedTasks) ? candidate.missedTasks : [],
+    processingJobs: Array.isArray(candidate.processingJobs) ? candidate.processingJobs : [],
+    processingErrors: Array.isArray(candidate.processingErrors) ? candidate.processingErrors : [],
+    hiddenInsights: Array.isArray(candidate.hiddenInsights)
+      ? candidate.hiddenInsights.filter((id): id is string => typeof id === "string")
+      : [],
+    answerOverrides: isRecord(candidate.answerOverrides)
+      ? (candidate.answerOverrides as WorkspaceState["answerOverrides"])
+      : {},
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function normalizeAttempt(value: AssessmentAttempt): AssessmentAttempt {
+  return {
+    ...value,
+    items: Array.isArray(value.items) ? value.items : [],
+    graded: Number.isFinite(value.graded) ? value.graded : value.total,
+  };
+}
+
+function normalizeInsight(value: Insight): Insight {
+  const frequency = Number.isFinite(value.frequency) ? Math.max(1, Math.round(value.frequency)) : 1;
+  const importance =
+    Number.isInteger(value.importance) && value.importance >= 1 && value.importance <= 5
+      ? value.importance
+      : Math.min(5, frequency);
+  const mastery = Number.isFinite(value.mastery) ? clamp(Math.round(value.mastery), 0, 100) : 0;
+  return { ...value, frequency, importance, mastery };
+}
+
+export async function ensureDirectories(): Promise<void> {
+  await Promise.all([
+    mkdir(getWorkspaceDataDirectory(), { recursive: true }),
+    mkdir(getUploadsDirectory(), { recursive: true }),
+    mkdir(getSharedDirectory(), { recursive: true }),
+  ]);
+}
+
+export async function readWorkspaceInternal(): Promise<WorkspaceState> {
+  await ensureDirectories();
+  const cached = await readCachedWorkspace();
+  if (cached) {
+    scheduleOrphanSweep();
+    return cached;
+  }
+  let state: WorkspaceState;
+  try {
+    const raw = await readFile(getStatePath(), "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    const upgraded = await upgradeWorkspaceIfNeeded(parsed, raw);
+    if (!isWorkspaceState(upgraded))
+      throw new WorkspaceStoreError(
+        "本地工作区数据格式无效。请备份 data/workspace.json 后重新启动。",
+        500,
+      );
+    state = normalizeWorkspaceState(upgraded);
+  } catch (error) {
+    if (!isNodeError(error, "ENOENT")) throw error;
+    state = emptyWorkspace();
+  }
+  await rememberWorkspaceState(state);
+  await reconcileUploadDirectoryOnce(state);
+  scheduleOrphanSweep();
+  return state;
+}
+
+async function readCachedWorkspace(): Promise<WorkspaceState | undefined> {
+  if (!stateCache) return undefined;
+  try {
+    const info = await stat(getStatePath());
+    if (info.mtimeMs === stateCache.mtimeMs && info.size === stateCache.size)
+      return stateCache.state;
+  } catch {
+    // 文件被外部删除或暂不可读：退回正常读取路径。
+  }
+  invalidateStateCache();
+  return undefined;
+}
+
+async function rememberWorkspaceState(state: WorkspaceState): Promise<void> {
+  try {
+    const info = await stat(getStatePath());
+    stateCache = { state, mtimeMs: info.mtimeMs, size: info.size };
+  } catch {
+    invalidateStateCache();
+  }
+}
+
+/**
+ * 孤儿文件回收原来只在进程生命周期内跑一次，长期运行的实例不会发现中途产生的孤儿；
+ * 现在改为最多每 10 分钟一次的后台清扫，并覆盖共享资料目录。
+ */
+function scheduleOrphanSweep(): void {
+  if (orphanSweeper) return;
+  orphanSweeper = setInterval(() => {
+    void sweepOrphanUploads().catch(() => undefined);
+  }, ORPHAN_SWEEP_INTERVAL_MS);
+  orphanSweeper.unref?.();
+}
+
+export async function sweepOrphanUploads(): Promise<number> {
+  uploadReconciliation = undefined;
+  const state = await getWorkspace();
+  return reconcileUploadDirectory(state);
+}
+
+/**
+ * 旧版本 JSON 在读取时就地迁移。迁移前把原文件保留为 workspace.v{N}.bak.json，
+ * 迁移结果立即原子写回，之后的正常读写只看到新版本。
+ */
+async function upgradeWorkspaceIfNeeded(parsed: unknown, raw: string): Promise<unknown> {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return parsed;
+  const candidate = parsed as Record<string, unknown>;
+  const version = typeof candidate.version === "number" ? candidate.version : 1;
+  if (version >= WORKSPACE_SCHEMA_VERSION) return parsed;
+  const { state } = migrateWorkspaceRaw(candidate, WORKSPACE_SCHEMA_VERSION);
+  const backupPath = path.join(getWorkspaceDataDirectory(), `workspace.v${version}.bak.json`);
+  await writeFile(backupPath, raw, { encoding: "utf8", flag: "wx" }).catch((error: unknown) => {
+    if (!isNodeError(error, "EEXIST")) throw error;
+  });
+  await writeWorkspaceInternal(state as unknown as WorkspaceState);
+  return state;
+}
+
+function reconcileUploadDirectoryOnce(state: WorkspaceState): Promise<void> {
+  if (uploadReconciliation) return uploadReconciliation;
+  uploadReconciliation = reconcileUploadDirectory(state).then(
+    () => undefined,
+    () => undefined,
+  );
+  return uploadReconciliation;
+}
+
+async function reconcileUploadDirectory(state: WorkspaceState): Promise<number> {
+  const uploads = await sweepDirectory(
+    getUploadsDirectory(),
+    new Set(state.materials.map((material) => material.objectKey)),
+  );
+  const shared = await sweepDirectory(
+    getSharedDirectory(),
+    new Set(state.sharedMaterialRecords.map((record) => record.objectKey)),
+  );
+  return uploads + shared;
+}
+
+const UPLOAD_OBJECT_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(?:pdf|ppt|pptx|doc|docx|jpg|jpeg|png|webp)$/i;
+
+async function sweepDirectory(directory: string, referenced: Set<string>): Promise<number> {
+  let entries;
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  const nowMs = Date.now();
+  let removed = 0;
+  await Promise.all(
+    entries.map(async (entry) => {
+      if (!entry.isFile()) return;
+      const isIncoming = entry.name.endsWith(".incoming");
+      const isOrphan = UPLOAD_OBJECT_PATTERN.test(entry.name) && !referenced.has(entry.name);
+      if (!isIncoming && !isOrphan) return;
+      const filePath = path.join(directory, entry.name);
+      try {
+        const info = await stat(filePath);
+        if (nowMs - info.mtimeMs < UPLOAD_ORPHAN_GRACE_MS) return;
+        await unlink(filePath);
+        removed += 1;
+      } catch {
+        // 已被其他清理流程或外部操作移除。
+      }
+    }),
+  );
+  return removed;
+}
+
+async function writeWorkspaceInternal(state: WorkspaceState): Promise<void> {
+  await ensureDirectories();
+  invalidateStateCache();
+  const statePath = getStatePath();
+  const temporaryPath = `${statePath}.${randomUUID()}.tmp`;
+  const handle = await open(temporaryPath, "wx");
+  try {
+    const serialized =
+      process.env.NODE_ENV === "production"
+        ? JSON.stringify(state)
+        : `${JSON.stringify(state, null, 2)}\n`;
+    await handle.writeFile(serialized, "utf8");
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  await rename(temporaryPath, statePath);
+  stateCache = undefined;
+  try {
+    const directory = await open(getWorkspaceDataDirectory(), "r");
+    try {
+      await directory.sync();
+    } finally {
+      await directory.close();
+    }
+  } catch {
+    // Windows 等环境可能不允许对目录 fsync，文件本身已经 sync + rename。
+  }
+}
+
+async function withStateFileLock<T>(operation: () => Promise<T>): Promise<T> {
+  await ensureDirectories();
+  const lockPath = `${getStatePath()}.lock`;
+  const deadline = Date.now() + 10_000;
+  while (true) {
+    try {
+      const handle = await open(lockPath, "wx");
+      try {
+        await handle.writeFile(`${process.pid}\n`, "utf8");
+        return await operation();
+      } finally {
+        await handle.close().catch(() => undefined);
+        await unlink(lockPath).catch(() => undefined);
+      }
+    } catch (error) {
+      if (!isNodeError(error, "EEXIST")) throw error;
+      if (Date.now() > deadline) throw new WorkspaceStoreError("工作区正忙，请稍后重试。", 503);
+      try {
+        const info = await stat(lockPath);
+        if (Date.now() - info.mtimeMs > STATE_LOCK_STALE_MS)
+          await unlink(lockPath).catch(() => undefined);
+      } catch {
+        // 锁文件可能刚被释放。
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+}
+
+/** Real read/write probe used by /api/health. It never touches user state. */
+export async function checkWorkspaceStorage(): Promise<void> {
+  await ensureDirectories();
+  const probePath = path.join(getWorkspaceDataDirectory(), `.health-${randomUUID()}.tmp`);
+  try {
+    await writeFile(probePath, "ok\n", { encoding: "utf8", flag: "wx" });
+    await readFile(probePath, "utf8");
+  } finally {
+    await unlink(probePath).catch(() => undefined);
+  }
+}
+
+export function isNodeError(error: unknown, code: string): error is NodeJS.ErrnoException {
+  return Boolean(
+    error &&
+    typeof error === "object" &&
+    "code" in error &&
+    (error as NodeJS.ErrnoException).code === code,
+  );
+}
+
+interface ConditionalWorkspaceMutation<T> {
+  changed: boolean;
+  result: T;
+}
+
+/**
+ * Serialize a read/modify decision with normal writes, but persist only when
+ * the mutator reports a real state change. This keeps read-triggered
+ * maintenance from advancing updatedAt or rewriting the complete JSON file.
+ */
+export async function mutateWorkspaceConditionally<T>(
+  mutator: (
+    state: WorkspaceState,
+  ) => ConditionalWorkspaceMutation<T> | Promise<ConditionalWorkspaceMutation<T>>,
+): Promise<T> {
+  const run = writeTail.then(async () =>
+    withStateFileLock(async () => {
+      const state = await readWorkspaceInternal();
+      let mutation: ConditionalWorkspaceMutation<T>;
+      try {
+        mutation = await mutator(state);
+      } catch (error) {
+        // 失败的 mutation 可能已经改动了内存中的状态对象；缓存必须丢弃，
+        // 否则未持久化的半成品会留在下一次读取里。
+        invalidateStateCache();
+        throw error;
+      }
+      if (mutation.changed) {
+        state.updatedAt = now();
+        await writeWorkspaceInternal(state);
+      } else {
+        invalidateStateCache();
+      }
+      return mutation.result;
+    }),
+  );
+  writeTail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+export async function mutateWorkspace<T>(
+  mutator: (state: WorkspaceState) => T | Promise<T>,
+): Promise<T> {
+  return mutateWorkspaceConditionally(async (state) => ({
+    changed: true,
+    result: await mutator(state),
+  }));
+}
+
+export async function getWorkspace(): Promise<WorkspaceState> {
+  return clone(await readWorkspaceInternal());
+}

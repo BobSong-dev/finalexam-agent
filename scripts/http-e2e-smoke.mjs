@@ -398,6 +398,27 @@ try {
   assert.equal(JSON.stringify(uploaded).includes("objectKey"), false);
   assert.equal(JSON.stringify(uploaded).includes("sha256"), false);
 
+  // 回归：>1MB 的 multipart 必须原样到达 Route Handler。Proxy 的 matcher 若误匹配
+  // 上传端点，请求体会在 proxyClientMaxBodySize（1mb）处被静默截断，这里会拿到
+  // 一个误导性的 400 而不是 201。
+  const bigForm = new FormData();
+  const bigBytes = Buffer.concat([
+    Buffer.from("%PDF-1.4\n", "utf8"),
+    Buffer.alloc(1024 * 1024 + 256 * 1024, 0x61),
+  ]);
+  bigForm.set("courseId", courseId);
+  bigForm.set("file", new Blob([bigBytes], { type: "application/pdf" }), "http-smoke-large.pdf");
+  const bigUpload = await expectJson(
+    await fetch(`${appUrl}/api/materials`, { method: "POST", body: bigForm }),
+    201,
+  );
+  assert.equal(bigUpload.material.byteSize, bigBytes.length);
+  assert.equal(JSON.stringify(bigUpload).includes("objectKey"), false);
+  assert.equal(
+    (await fetch(`${appUrl}/api/materials/${bigUpload.material.id}`, { method: "DELETE" })).status,
+    200,
+  );
+
   const analyzed = await expectJson(
     await fetch(`${appUrl}/api/materials/${materialId}/analyze`, {
       method: "POST",

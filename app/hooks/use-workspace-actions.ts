@@ -266,7 +266,9 @@ export function useWorkspaceActions(input: ActionsInput) {
           if (!payload.workspace) throw new Error("课程更新响应不完整，请重试。 ");
           applyWorkspace(payload.workspace);
           notify(`已更新「${draft.name}」。`);
-          return undefined;
+          // 编辑成功也返回课程 id：调用方以「是否返回 id」区分保存成败，
+          // 失败时保留表单与已填草稿。
+          return editingCourseId;
         }
         const payload = (await response.json()) as {
           course?: Course;

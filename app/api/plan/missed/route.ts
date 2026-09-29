@@ -1,10 +1,6 @@
-import { NextRequest, NextResponse } from "next/server";
-import {
-  WorkspaceStoreError,
-  rescheduleMissedTasks,
-  toPublicWorkspace,
-} from "@/lib/workspace-store";
-import { assertSameOrigin, enforceRateLimit, securityErrorResponse } from "@/lib/http-security";
+import { NextResponse } from "next/server";
+import { withRoute } from "@/lib/route-kit";
+import { rescheduleMissedTasks, toPublicWorkspace } from "@/lib/workspace-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,10 +11,15 @@ const MAX_TASK_IDS = 100;
  * 把错过的任务重新排进计划。不传 taskIds 时重排全部；
  * 重排后的知识点以「今天到期」的间隔复习参与排期，仍然受每日容量约束。
  */
-export async function POST(request: NextRequest) {
-  try {
-    assertSameOrigin(request);
-    enforceRateLimit(request, "plan-missed", 30);
+export const POST = withRoute(
+  {
+    origin: "same",
+    fallback: "重排错过的任务失败，请稍后重试。",
+    limit: { scope: "plan-missed", max: 30 },
+  },
+  async (request) => {
+    // 现状语义：畸形 JSON 解析失败时兜底为空对象，视为「未传 taskIds」而重排全部，
+    // 只有显式的原始值/数组 body 才是 400。不得统一为 undefined 兜底。
     const body: unknown = await request.json().catch(() => ({}));
     if (body !== null && (typeof body !== "object" || Array.isArray(body))) {
       return NextResponse.json({ error: "请求必须是 JSON 对象。" }, { status: 400 });
@@ -45,12 +46,5 @@ export async function POST(request: NextRequest) {
       },
       { headers: { "Cache-Control": "no-store" } },
     );
-  } catch (error) {
-    const security = securityErrorResponse(error);
-    if (security) return security;
-    if (error instanceof WorkspaceStoreError) {
-      return NextResponse.json({ error: error.message }, { status: error.status });
-    }
-    return NextResponse.json({ error: "重排错过的任务失败，请稍后重试。" }, { status: 500 });
-  }
-}
+  },
+);

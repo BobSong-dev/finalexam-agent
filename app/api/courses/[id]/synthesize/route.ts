@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  AiAnalysisError,
   pinCustomUpstream,
   resolveAiRequestConfig,
   resolveModel,
@@ -15,8 +14,9 @@ import {
   toPublicWorkspace,
   upsertProcessingJob,
 } from "@/lib/workspace-store";
-import { aiPool, runtimeCapacityErrorResponse } from "@/lib/runtime-capacity";
-import { assertSameOrigin, enforceRateLimit, securityErrorResponse } from "@/lib/http-security";
+import { toErrorResponse } from "@/lib/route-kit";
+import { aiPool } from "@/lib/runtime-capacity";
+import { assertSameOrigin, enforceRateLimit } from "@/lib/http-security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -113,16 +113,9 @@ export async function POST(request: NextRequest, context: DynamicRouteContext) {
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
-    const security = securityErrorResponse(error);
-    if (security) return security;
-    const capacity = runtimeCapacityErrorResponse(error);
-    if (capacity) return capacity;
-    if (error instanceof AiAnalysisError || error instanceof WorkspaceStoreError)
-      return NextResponse.json({ error: error.message }, { status: error.status });
-    return NextResponse.json(
-      { error: "课程综合无法完成，请检查 AI 配置和网络后重试。" },
-      { status: 500 },
-    );
+    // 本 route 无 catch 内副作用（快照 CAS 与失败记录都在 store/job 层），
+    // 错误映射直接收敛到 kit；capacity 响应（503 SERVER_BUSY）语义不变。
+    return toErrorResponse(error, "课程综合无法完成，请检查 AI 配置和网络后重试。");
   } finally {
     releaseCapacity?.();
   }

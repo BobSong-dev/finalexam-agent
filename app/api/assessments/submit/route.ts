@@ -1,23 +1,20 @@
-import { NextRequest, NextResponse } from "next/server";
-import {
-  WorkspaceStoreError,
-  recordPractice,
-  toPublicWorkspace,
-  type PracticeSubmission,
-} from "@/lib/workspace-store";
+import { NextResponse } from "next/server";
+import { withRoute } from "@/lib/route-kit";
+import { recordPractice, toPublicWorkspace, type PracticeSubmission } from "@/lib/workspace-store";
 import type { PracticeGrade } from "@/lib/types";
-
-import { assertSameOrigin, enforceRateLimit, securityErrorResponse } from "@/lib/http-security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const GRADES = new Set<PracticeGrade>(["correct", "partial", "wrong"]);
 
-export async function POST(request: NextRequest) {
-  try {
-    assertSameOrigin(request);
-    enforceRateLimit(request, "assessment-submit", 60);
+export const POST = withRoute(
+  {
+    origin: "same",
+    fallback: "测验结果保存失败，请稍后重试。",
+    limit: { scope: "assessment-submit", max: 60 },
+  },
+  async (request) => {
     const body: unknown = await request.json().catch(() => undefined);
     const submission = parseSubmission(body);
     if (!submission) {
@@ -45,14 +42,8 @@ export async function POST(request: NextRequest) {
       },
       { headers: { "Cache-Control": "no-store" } },
     );
-  } catch (error) {
-    const security = securityErrorResponse(error);
-    if (security) return security;
-    if (error instanceof WorkspaceStoreError)
-      return NextResponse.json({ error: error.message }, { status: error.status });
-    return NextResponse.json({ error: "测验结果保存失败，请稍后重试。" }, { status: 500 });
-  }
-}
+  },
+);
 
 function parseSubmission(value: unknown): PracticeSubmission | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;

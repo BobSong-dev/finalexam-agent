@@ -119,4 +119,17 @@ test("the reschedule route validates its body and rejects cross-origin calls", a
     }),
   );
   assert.equal(noneMissed.status, 400, "nothing missed yet");
+
+  // 畸形 JSON 的现状语义：.catch(() => ({})) 把解析失败当作「空对象 body」，
+  // 于是走到 store 层的「没有可重新安排」400，而**不是**「请求必须是 JSON 对象。」。
+  // 若迁移后这条 400 文案变化，说明 parse 语义被悄悄改动。
+  const malformed = await rescheduleRoute(
+    new NextRequest("http://localhost/api/plan/missed", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "http://localhost" },
+      body: "{not-valid-json",
+    }),
+  );
+  assert.equal(malformed.status, 400);
+  assert.equal(((await malformed.json()) as { error: string }).error, "没有可重新安排的错过任务。");
 });

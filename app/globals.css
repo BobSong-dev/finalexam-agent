@@ -7,8 +7,10 @@
   /* ------------ 基础系统色彩 ------------ */
   --text-strong: #0f172a;
   --text: #334155;
-  --text-muted: #64748b;
-  --text-subtle: #94a3b8;
+  /* slate-500/600：#64748b 在白底上 4.76:1、#94a3b8 只有 2.85:1；
+     小字号文本必须 ≥4.5:1（WCAG AA），#94a3b8 只能用于 ≥18.5px 或禁用态。 */
+  --text-muted: #475569;
+  --text-subtle: #64748b;
 
   --surface: #ffffff;
   --surface-sunken: #f8fafc;
@@ -345,7 +347,9 @@ textarea:focus-visible {
 }
 
 .nav-item.active small {
-  color: #6366f1;
+  /* #6366f1 在 --brand-soft（#eef2ff）上只有约 4.0:1，不满足小字号 4.5:1；
+     使用设计系统里的柔和底色墨色 token（约 7.0:1）。 */
+  color: var(--brand-soft-ink);
 }
 
 .sidebar-bottom {
@@ -522,6 +526,12 @@ textarea:focus-visible {
    ========================================================= */
 .view-content {
   animation: fade-in 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view-content {
+    animation: none;
+  }
 }
 
 @keyframes fade-in {
@@ -1900,20 +1910,21 @@ textarea:focus-visible {
   place-items: center;
   color: #ffffff;
   font: 700 11px var(--font-mono), "DM Mono", monospace;
-  background: #ef4444;
+  /* 600/700 级色板：500 级配白色小字只有 2.5–3.8:1，不满足 WCAG AA 的 4.5:1。 */
+  background: #dc2626;
   box-shadow: 0 2px 6px rgba(239, 68, 68, 0.2);
 }
 
 .file-icon.课件 {
-  background: #f97316;
+  background: #c2410c;
 }
 
 .file-icon.题库 {
-  background: #3b82f6;
+  background: #2563eb;
 }
 
 .file-icon.讲义 {
-  background: #10b981;
+  background: #047857;
 }
 
 .material-card > div:nth-child(2) {

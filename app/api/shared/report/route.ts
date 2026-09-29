@@ -1,14 +1,17 @@
-import { NextRequest, NextResponse } from "next/server";
-import { CommunityStoreError, reportSharedMaterial } from "@/lib/workspace-store";
-import { assertSameOrigin, enforceRateLimit, securityErrorResponse } from "@/lib/http-security";
+import { NextResponse } from "next/server";
+import { withRoute } from "@/lib/route-kit";
+import { reportSharedMaterial } from "@/lib/workspace-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function POST(request: NextRequest) {
-  try {
-    assertSameOrigin(request);
-    enforceRateLimit(request, "community-report", 10);
+export const POST = withRoute(
+  {
+    origin: "same",
+    fallback: "举报提交失败，请稍后重试。",
+    limit: { scope: "community-report", max: 10 },
+  },
+  async (request) => {
     const body: unknown = await request.json().catch(() => undefined);
     if (!body || typeof body !== "object" || Array.isArray(body))
       return NextResponse.json({ error: "举报请求必须是 JSON 对象。" }, { status: 400 });
@@ -28,14 +31,5 @@ export async function POST(request: NextRequest) {
       { accepted: true, notice: "举报已记录，管理员会在审核队列中处理。" },
       { status: 201, headers: { "Cache-Control": "private, no-store" } },
     );
-  } catch (error) {
-    const security = securityErrorResponse(error);
-    if (security) return security;
-    if (error instanceof CommunityStoreError)
-      return NextResponse.json(
-        { error: error.message, code: error.code },
-        { status: error.status },
-      );
-    return NextResponse.json({ error: "举报提交失败，请稍后重试。" }, { status: 500 });
-  }
-}
+  },
+);

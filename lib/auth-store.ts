@@ -1,6 +1,12 @@
 import "server-only";
 
 import { createHmac, randomInt } from "node:crypto";
+import {
+  authOtpSecretRaw,
+  emailProviderTokenRaw,
+  emailProviderUrlRaw,
+  schoolEmailDomainsRaw,
+} from "./config";
 import { getWorkspace, saveOtpChallenge, consumeOtpChallenge } from "./workspace-store";
 import type { WorkspaceState } from "./workspace-types";
 
@@ -30,7 +36,7 @@ function normalizeEmail(value: unknown): string {
 }
 
 function otpSecret(): string {
-  const secret = process.env.AUTH_OTP_SECRET?.trim();
+  const secret = authOtpSecretRaw();
   if (!secret || secret.length < 32)
     throw new AuthError(
       "管理员尚未配置 AUTH_OTP_SECRET，邮箱验证暂不可用。",
@@ -46,7 +52,7 @@ function hashOtp(email: string, code: string): string {
 
 function schoolForEmail(email: string): string | undefined {
   const domain = email.slice(email.lastIndexOf("@") + 1);
-  const mappings = (process.env.SCHOOL_EMAIL_DOMAINS ?? "")
+  const mappings = schoolEmailDomainsRaw()
     .split(",")
     .map((item) => item.trim())
     .filter(Boolean);
@@ -59,7 +65,7 @@ function schoolForEmail(email: string): string | undefined {
 }
 
 function providerUrl(): string {
-  const value = process.env.EMAIL_PROVIDER_URL?.trim();
+  const value = emailProviderUrlRaw();
   if (!value)
     throw new AuthError(
       "管理员尚未配置 EMAIL_PROVIDER_URL，邮箱验证暂不可用。",
@@ -109,7 +115,7 @@ export async function requestEmailOtp(
     const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
     const url = providerUrl();
     const codeHash = hashOtp(email, code);
-    const providerToken = process.env.EMAIL_PROVIDER_TOKEN?.trim();
+    const providerToken = emailProviderTokenRaw();
     if (process.env.NODE_ENV === "production" && !providerToken) {
       throw new AuthError(
         "管理员尚未配置 EMAIL_PROVIDER_TOKEN，邮箱验证暂不可用。",

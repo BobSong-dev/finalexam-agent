@@ -13,7 +13,7 @@ type OverviewProps = {
   insights: Insight[];
   today: string;
   missedCount: number;
-  onComplete: (id: string) => void;
+  onComplete: (id: string, completed: boolean) => void;
   onNavigate: (view: View) => void;
   onRegenerate: () => void;
   isRegenerating: boolean;
@@ -133,7 +133,7 @@ export function Overview({
               key={task.id}
               task={task}
               course={courseById(task.courseId, courseList)}
-              onToggle={(id) => onComplete(id)}
+              onToggle={onComplete}
             />
           ))
         ) : (

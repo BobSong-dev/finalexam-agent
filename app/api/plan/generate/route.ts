@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { AiAnalysisError } from "@/lib/ai-analysis";
 import { enqueuePlanGeneration, isAiRuntimeShuttingDown } from "@/lib/ai-jobs";
 import { generateAndSavePlan } from "@/lib/plan-generation";
-import { PlanValidationError, buildAdaptivePlan, validatePlanRequest } from "@/lib/plan-engine";
+import { buildAdaptivePlan, validatePlanRequest } from "@/lib/plan-engine";
 import {
   WorkspaceStoreError,
   getWorkspace,
@@ -11,8 +11,8 @@ import {
   upsertProcessingJob,
 } from "@/lib/workspace-store";
 import type { PlanRequest } from "@/lib/types";
-import { assertSameOrigin, enforceRateLimit, securityErrorResponse } from "@/lib/http-security";
-import { runtimeCapacityErrorResponse } from "@/lib/runtime-capacity";
+import { assertSameOrigin, enforceRateLimit } from "@/lib/http-security";
+import { toErrorResponse } from "@/lib/route-kit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -116,27 +116,8 @@ export async function POST(request: NextRequest) {
       { headers: { "Cache-Control": "no-store" } },
     );
   } catch (error) {
-    const security = securityErrorResponse(error);
-    if (security) return security;
-    const capacity = runtimeCapacityErrorResponse(error);
-    if (capacity) return capacity;
-    if (
-      error instanceof AiAnalysisError ||
-      error instanceof WorkspaceStoreError ||
-      error instanceof PlanValidationError
-    ) {
-      return NextResponse.json(
-        { error: error.message },
-        {
-          status:
-            error instanceof AiAnalysisError
-              ? error.status
-              : error instanceof WorkspaceStoreError
-                ? error.status
-                : 400,
-        },
-      );
-    }
-    return NextResponse.json({ error: "计划生成失败，请稍后重试。" }, { status: 500 });
+    // 401→schedule 的诚实降级在内层 try 完成（不 rethrow），进入这里的是
+    // 其余错误；映射收敛到 kit（security→capacity→领域错误→fallback）。
+    return toErrorResponse(error, "计划生成失败，请稍后重试。");
   }
 }

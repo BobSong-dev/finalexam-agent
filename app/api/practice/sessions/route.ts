@@ -1,8 +1,8 @@
-import { NextRequest, NextResponse } from "next/server";
-import { WorkspaceStoreError, createPracticeSession } from "@/lib/workspace-store";
+import { NextResponse } from "next/server";
+import { withRoute } from "@/lib/route-kit";
+import { createPracticeSession } from "@/lib/workspace-store";
 import type { PublicQuestion } from "@/lib/workspace-types";
 import type { Question } from "@/lib/types";
-import { assertSameOrigin, enforceRateLimit, securityErrorResponse } from "@/lib/http-security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,10 +11,13 @@ export const dynamic = "force-dynamic";
  * 创建一次练习会话：服务端按错题/薄弱知识点抽题并记住题集，
  * 之后 /api/assessments/submit 只对这个题集判分，避免“只看到 3 题却按 40 题判错”。
  */
-export async function POST(request: NextRequest) {
-  try {
-    assertSameOrigin(request);
-    enforceRateLimit(request, "practice-session", 60);
+export const POST = withRoute(
+  {
+    origin: "same",
+    fallback: "练习会话创建失败，请稍后重试。",
+    limit: { scope: "practice-session", max: 60 },
+  },
+  async (request) => {
     const body: unknown = await request.json().catch(() => undefined);
     if (!body || typeof body !== "object" || Array.isArray(body))
       return NextResponse.json({ error: "请求必须是 JSON 对象。" }, { status: 400 });
@@ -51,14 +54,8 @@ export async function POST(request: NextRequest) {
       },
       { status: 201, headers: { "Cache-Control": "no-store" } },
     );
-  } catch (error) {
-    const security = securityErrorResponse(error);
-    if (security) return security;
-    if (error instanceof WorkspaceStoreError)
-      return NextResponse.json({ error: error.message }, { status: error.status });
-    return NextResponse.json({ error: "练习会话创建失败，请稍后重试。" }, { status: 500 });
-  }
-}
+  },
+);
 
 function toPublicQuestion(question: Question): PublicQuestion {
   const { answer: _answer, explanation: _explanation, ...publicQuestion } = question;

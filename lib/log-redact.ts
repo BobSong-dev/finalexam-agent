@@ -29,7 +29,8 @@ export function redactRequestSnapshot(request: {
 }
 
 export function redactErrorMessage(message: string): string {
+  // sk- 前缀大小写不敏感：非官方网关/日志里可能以大写形式出现密钥前缀。
   return message
-    .replace(/sk-[A-Za-z0-9_-]{8,}/g, "sk-[redacted]")
+    .replace(/sk-[A-Za-z0-9_-]{8,}/gi, "sk-[redacted]")
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [redacted]");
 }

@@ -496,3 +496,32 @@ test("practice session route strips answers and the submit route accepts session
   assert.equal(result.total, 3);
   assert.equal(result.deprecated, undefined);
 });
+
+test("practice/assessments routes reject cross-site origins with 403 ORIGIN_REJECTED", async () => {
+  // 抓什么：若 wrapper 迁移把 origin option 误写为 "none"，跨站抽题/提交会
+  // 正常执行——现有 success 测试（都带合法 Origin 或无 Origin）无法发现这种丢失。
+  const { course } = await seedCourse("PRAC-ORIGIN-1");
+  const { POST: createSession } = await import("../app/api/practice/sessions/route");
+  const { POST: submit } = await import("../app/api/assessments/submit/route");
+  const evilHeaders = { "content-type": "application/json", origin: "https://evil.example" };
+
+  const sessionResponse = await createSession(
+    new NextRequest("http://localhost/api/practice/sessions", {
+      method: "POST",
+      headers: evilHeaders,
+      body: JSON.stringify({ courseId: course.id }),
+    }),
+  );
+  assert.equal(sessionResponse.status, 403);
+  assert.equal(((await sessionResponse.json()) as { code?: string }).code, "ORIGIN_REJECTED");
+
+  const submitResponse = await submit(
+    new NextRequest("http://localhost/api/assessments/submit", {
+      method: "POST",
+      headers: evilHeaders,
+      body: JSON.stringify({ courseId: course.id, answers: { q: "a" } }),
+    }),
+  );
+  assert.equal(submitResponse.status, 403);
+  assert.equal(((await submitResponse.json()) as { code?: string }).code, "ORIGIN_REJECTED");
+});

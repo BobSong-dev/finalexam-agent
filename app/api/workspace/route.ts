@@ -1,32 +1,32 @@
-import { NextRequest, NextResponse } from "next/server";
-import {
-  WorkspaceStoreError,
-  getWorkspace,
-  toPublicWorkspace,
-  updateWorkspacePatch,
-} from "@/lib/workspace-store";
-import { assertSameOrigin, enforceRateLimit, securityErrorResponse } from "@/lib/http-security";
+import { NextResponse } from "next/server";
+import { withRoute } from "@/lib/route-kit";
+import { getWorkspace, toPublicWorkspace, updateWorkspacePatch } from "@/lib/workspace-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(request: NextRequest) {
-  try {
-    enforceRateLimit(request, "workspace-read", 120);
+// 现状语义：GET 仅限流（轮询用的公开投影读取），PATCH 才有 same-origin；
+// 同文件两种安全语义并存，不为统一而给 GET 补 origin。
+export const GET = withRoute(
+  {
+    origin: "none",
+    fallback: "工作区暂时无法读取，请检查数据目录权限后重试。",
+    limit: { scope: "workspace-read", max: 120 },
+  },
+  async (_request) => {
     return NextResponse.json(toPublicWorkspace(await getWorkspace()), {
       headers: { "Cache-Control": "no-store" },
     });
-  } catch (error) {
-    const security = securityErrorResponse(error);
-    if (security) return security;
-    return workspaceError(error);
-  }
-}
+  },
+);
 
-export async function PATCH(request: NextRequest) {
-  try {
-    assertSameOrigin(request);
-    enforceRateLimit(request, "workspace-update", 60);
+export const PATCH = withRoute(
+  {
+    origin: "same",
+    fallback: "工作区暂时无法读取，请检查数据目录权限后重试。",
+    limit: { scope: "workspace-update", max: 60 },
+  },
+  async (request) => {
     const body: unknown = await request.json().catch(() => undefined);
     if (!isRecord(body))
       return NextResponse.json({ error: "工作区更新必须是 JSON 对象。" }, { status: 400 });
@@ -48,12 +48,8 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json(toPublicWorkspace(workspace), {
       headers: { "Cache-Control": "no-store" },
     });
-  } catch (error) {
-    const security = securityErrorResponse(error);
-    if (security) return security;
-    return workspaceError(error);
-  }
-}
+  },
+);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -67,12 +63,3 @@ const profileStringFields = [
   "timezone",
   "studyDayStart",
 ] as const;
-
-function workspaceError(error: unknown) {
-  if (error instanceof WorkspaceStoreError)
-    return NextResponse.json({ error: error.message }, { status: error.status });
-  return NextResponse.json(
-    { error: "工作区暂时无法读取，请检查数据目录权限后重试。" },
-    { status: 500 },
-  );
-}

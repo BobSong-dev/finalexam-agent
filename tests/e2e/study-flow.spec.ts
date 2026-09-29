@@ -17,6 +17,9 @@ function summarizeViolations(results: Pick<AxeResults, "violations">) {
   }));
 }
 
+/** 与其他集成测试一致的远期考试日期：真实日期推移不会让课程「已考完」而劣化断言。 */
+const E2E_EXAM_DATE = "2099-12-30";
+
 async function createCourse(page: Page, code: string) {
   await page
     .getByRole("button", { name: /创建第一门课程|＋ 新增课程/ })
@@ -26,7 +29,7 @@ async function createCourse(page: Page, code: string) {
   await page.getByLabel("课程代码").fill(code);
   await page.getByLabel("任课教师").fill("端到端老师");
   await page.getByLabel("学期").fill("2026 秋");
-  await page.getByLabel("考试日期").fill("2026-12-30");
+  await page.getByLabel("考试日期").fill(E2E_EXAM_DATE);
   await page.getByRole("button", { name: /创建课程并开始上传资料|保存课程修改/ }).click();
   await expect(page.getByText("现在可以上传资料")).toBeVisible({ timeout: 20_000 });
 }
@@ -79,6 +82,14 @@ test("完整复习链路：上传 → 分析 → 综合 → 练习 → 计划", 
   const masteryRow = page.locator(".mastery-row").first();
   await expect(masteryRow).toContainText("60%");
 
+  // 回归：总览页的任务开关要能完成、也能再次点击撤销完成（completed 参数曾被吞掉）。
+  const overviewCheck = page.locator(".task-row .check").first();
+  await expect(overviewCheck).toBeVisible();
+  await overviewCheck.click();
+  await expect(overviewCheck).toHaveAttribute("aria-pressed", "true");
+  await overviewCheck.click();
+  await expect(overviewCheck).toHaveAttribute("aria-pressed", "false");
+
   // 计划页展示任务与容量。
   await page.getByRole("button", { name: "学习计划：可完成的复习节奏" }).click();
   await expect(page.getByText("每日可用时间")).toBeVisible();
@@ -115,6 +126,14 @@ test("键盘可达且关键页面通过自动可访问性检查", async ({ page 
     summarizeViolations(analysisResults),
     JSON.stringify(summarizeViolations(analysisResults)),
   ).toEqual([]);
+
+  // 回归：课程保存失败（必填缺失被服务端拒绝）时必须保留表单与草稿，不能自动关闭。
+  await page.getByRole("button", { name: /＋ 新增课程/ }).click();
+  await page.getByRole("button", { name: /创建课程并开始上传资料/ }).click();
+  await expect(page.getByText(/课程未能保存/)).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("heading", { name: "纳入一门新课程" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("heading", { name: "纳入一门新课程" })).toBeHidden();
 });
 
 test("CSP 使用逐请求 nonce 且脚本策略不再允许 unsafe-inline", async ({ page }) => {

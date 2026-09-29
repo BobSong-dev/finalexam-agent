@@ -129,3 +129,27 @@ test("the import route accepts both a bare snapshot and a wrapped payload", asyn
   );
   assert.equal(rejected.status, 400);
 });
+
+test("the import route rejects cross-site origins and malformed JSON with stable messages", async () => {
+  // 抓什么：wrapper 迁移若把 origin option 写错，跨站整库替换会成功（数据被覆盖）；
+  // 若 parse 语义变化，畸形 JSON 的 400 文案会漂移。
+  const crossSite = await importRoute(
+    new NextRequest("http://localhost/api/workspace/import", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://evil.example" },
+      body: JSON.stringify({ workspace: { version: 2 } }),
+    }),
+  );
+  assert.equal(crossSite.status, 403);
+  assert.equal(((await crossSite.json()) as { code?: string }).code, "ORIGIN_REJECTED");
+
+  const malformed = await importRoute(
+    new NextRequest("http://localhost/api/workspace/import", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "http://localhost" },
+      body: "{not-valid-json",
+    }),
+  );
+  assert.equal(malformed.status, 400);
+  assert.equal(((await malformed.json()) as { error: string }).error, "导入内容不是有效的 JSON。");
+});

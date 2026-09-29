@@ -255,4 +255,19 @@ test("override routes are origin-checked and validate their body", async () => {
   );
   assert.equal(badAnswer.status, 400);
   assert.equal(course.id.length > 0, true);
+
+  // route 级 success 契约：200 + no-store + 公共工作区投影（修正值不回传浏览器）。
+  const okAnswer = await patchAnswer(
+    new NextRequest(`http://localhost/api/questions/${questions[1]!.id}/answer`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", origin: "http://localhost" },
+      body: JSON.stringify({ answer: "人工核对后的答案" }),
+    }),
+    { params: Promise.resolve({ id: questions[1]!.id }) },
+  );
+  assert.equal(okAnswer.status, 200);
+  assert.equal(okAnswer.headers.get("cache-control"), "no-store");
+  const answerPayload = (await okAnswer.json()) as { tasks?: unknown; answerOverrides?: unknown };
+  assert.ok(Array.isArray(answerPayload.tasks), "响应必须是公共工作区投影");
+  assert.equal(JSON.stringify(answerPayload).includes("answerOverrides"), false);
 });
