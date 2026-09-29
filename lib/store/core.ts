@@ -125,6 +125,18 @@ export function addDaysToDateOnly(date: string, offset: number): string {
   return value.toISOString().slice(0, 10);
 }
 
+/** 今天（学习者时区）。纯 helper：community/plan/practice 共用，随日期工具存放。 */
+export function workspaceToday(state: WorkspaceState): string {
+  return dateOnlyInTimeZone(state.profile.timezone || "Asia/Shanghai");
+}
+
+/** 纯日期字符串校验（YYYY-MM-DD 且为真实日历日）。 */
+export function isValidDateOnly(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
 export function defaultAvailability(timeZone = "Asia/Shanghai"): WorkspaceState["availability"] {
   const today = dateOnlyInTimeZone(timeZone);
   return Array.from({ length: PLAN_WINDOW_DAYS }, (_, index) => ({
