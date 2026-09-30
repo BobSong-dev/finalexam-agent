@@ -1,5 +1,6 @@
 import "server-only";
 
+import { createHash } from "node:crypto";
 import { computeStudyRisks } from "../agent/risk";
 import type { RiskSeverity, RiskType } from "../agent/risk";
 import { knowledgeKeysRelated, normalizeKnowledgeKey } from "../knowledge";
@@ -42,8 +43,21 @@ export interface TutorInsightBlock {
   mastery: number;
   trend: string;
   summary: string;
+  /** 资料分析识别的常见失分点（有界快照，可能缺省）。 */
+  pitfalls?: string;
   examDate: string;
   daysToExam: number;
+}
+
+/**
+ * F4：citation 来源引用。sourceId 是 source 字符串的确定性哈希——
+ * 服务端构建、AI 只能原样引用，UI 用它渲染真实的「资料名 · 页码」。
+ */
+export interface TutorSourceRef {
+  /** 稳定 id：`src-{sha256(source 字符串) 前 10 位}`。 */
+  sourceId: string;
+  /** 展示标签（资料名 · 页码/章节），截断到 80 字。 */
+  label: string;
 }
 
 export interface TutorMasteryHistoryEntry {
@@ -76,6 +90,8 @@ export interface TutorRiskEntry {
 
 export interface TutorContext {
   insight: TutorInsightBlock;
+  /** 本考点真实资料来源（≤4 条），citation 校验的唯一合法集合。 */
+  sources: TutorSourceRef[];
   /** 时间正序（旧 → 新）的该考点练习判定。 */
   masteryHistory: TutorMasteryHistoryEntry[];
   recentMistakes: TutorMistakeEntry[];
@@ -88,6 +104,31 @@ function daysBetween(from: string, to: string): number {
   return Math.round(
     (Date.parse(`${to}T00:00:00.000Z`) - Date.parse(`${from}T00:00:00.000Z`)) / 86_400_000,
   );
+}
+
+const SOURCES_MAX = 4;
+const SOURCE_LABEL_MAX = 80;
+const PITFALLS_MAX = 160;
+
+/** source 字符串 → 稳定 citation id（同 source 永远同 id，跨请求可复现）。 */
+export function tutorSourceId(source: string): string {
+  return `src-${createHash("sha256").update(source).digest("hex").slice(0, 10)}`;
+}
+
+/** material insight id 的位置编码：material-{materialId}-point-{index}。 */
+function materialInsightEvidence(
+  state: WorkspaceState,
+  insightId: string,
+): { quote?: string; pitfalls?: string } {
+  const match = /^material-(.+)-point-(\d+)$/.exec(insightId);
+  if (!match) return {};
+  const analysis = state.documentAnalyses[match[1]];
+  const point = analysis?.keyPoints[Number(match[2])];
+  if (!point) return {};
+  return {
+    ...(point.evidence.quote?.trim() ? { quote: point.evidence.quote.trim() } : {}),
+    ...(point.pitfalls?.trim() ? { pitfalls: point.pitfalls.trim() } : {}),
+  };
 }
 
 function bytesOf(value: unknown): number {
@@ -123,6 +164,24 @@ export function buildTutorContext(
     examDate: course.examDate,
     daysToExam: daysBetween(today, course.examDate),
   };
+  const evidence = materialInsightEvidence(state, insight.id);
+  if (evidence.pitfalls) insightBlock.pitfalls = evidence.pitfalls.slice(0, PITFALLS_MAX);
+  if (evidence.quote && evidence.quote.length > insightBlock.summary.length) {
+    // 结构化 evidence 摘录比 insight.summary 更完整时用作 grounding 正文。
+    insightBlock.summary = evidence.quote.slice(0, SUMMARY_MAX);
+  }
+  const sources: TutorSourceRef[] = [
+    ...new Set(
+      insight.sources
+        .map((source) => source.trim())
+        .filter((source) => source.length > 0 && source.length <= 200),
+    ),
+  ]
+    .slice(0, SOURCES_MAX)
+    .map((source) => ({
+      sourceId: tutorSourceId(source),
+      label: source.slice(0, SOURCE_LABEL_MAX),
+    }));
 
   // assessmentAttempts 最新在前；按时间正序收集匹配该考点的判定。
   const history: TutorMasteryHistoryEntry[] = [];
@@ -175,6 +234,7 @@ export function buildTutorContext(
 
   const context: TutorContext = {
     insight: insightBlock,
+    sources,
     masteryHistory,
     // 最近错误取最新 3 条（history 时间正序，mistakes 收集时已按新 → 旧入列）。
     recentMistakes: mistakes,
@@ -183,7 +243,8 @@ export function buildTutorContext(
     budget: { bytes: 0, maxBytes: TUTOR_CONTEXT_MAX_BYTES },
   };
 
-  // 确定性预算阶梯：先丢增强块，再截锚点块。
+  // 确定性预算阶梯：先丢增强块，再截锚点块；sources 是 grounding 与 citation
+  // 的合法集合，尽量保留（丢到只剩 1 条也不清空，citation=[] 语义另行处理）。
   while (bytesOf(context) > TUTOR_CONTEXT_MAX_BYTES) {
     if (context.recentMistakes.length) context.recentMistakes = context.recentMistakes.slice(0, -1);
     else if (context.masteryHistory.length > 3)
@@ -206,6 +267,10 @@ export function buildTutorContext(
       } else {
         context.learningProfile = null;
       }
+    } else if (context.sources.length > 1) {
+      context.sources = context.sources.slice(0, -1);
+    } else if (context.insight.pitfalls) {
+      delete context.insight.pitfalls;
     } else if (context.insight.summary.length > 60) {
       context.insight = {
         ...context.insight,

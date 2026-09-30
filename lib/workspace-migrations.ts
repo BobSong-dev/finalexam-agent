@@ -171,7 +171,23 @@ const migrateV2ToV3: WorkspaceMigration = {
   },
 };
 
-export const WORKSPACE_MIGRATIONS: readonly WorkspaceMigration[] = [migrateV1ToV2, migrateV2ToV3];
+/**
+ * v3 → v4（F4）：浅迁移。只新增可选字段 tutorThreads（Tutor 会话线程，
+ * 写入侧 bounded），无结构搬迁——缺省语义 = 尚无会话，normalize 层兜底裁剪。
+ */
+const migrateV3ToV4: WorkspaceMigration = {
+  from: 3,
+  to: 4,
+  apply(raw) {
+    return { ...raw, version: 4 };
+  },
+};
+
+export const WORKSPACE_MIGRATIONS: readonly WorkspaceMigration[] = [
+  migrateV1ToV2,
+  migrateV2ToV3,
+  migrateV3ToV4,
+];
 
 export function migrateWorkspaceRaw(
   raw: Record<string, unknown>,

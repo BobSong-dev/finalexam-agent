@@ -178,7 +178,36 @@ export interface LearningProfileSnapshot {
 /** 序列化后的画像快照字节数上限（防膨胀硬顶）。 */
 export const LEARNING_PROFILE_MAX_BYTES = 4096;
 
-export const WORKSPACE_SCHEMA_VERSION = 3;
+/**
+ * F4 · Tutor 会话记忆（短期）。只持久化 user message / assistant answer /
+ * citation ids / createdAt——不存 TutorContext 副本、画像副本、prompt 或
+ * 模型原始输出。上限由 lib/store/tutor.ts 在写入时强制执行。
+ */
+export interface TutorMessage {
+  role: "user" | "assistant";
+  content: string;
+  /** assistant 消息的已验证 citation sourceId（服务端构建，AI 不可编造）。 */
+  citations?: string[];
+  createdAt: string;
+}
+
+export interface TutorThread {
+  insightId: string;
+  courseId: string;
+  updatedAt: string;
+  /** 追加后 ≤ 16 条；超限确定性删除最旧。 */
+  messages: TutorMessage[];
+}
+
+/** Tutor 会话记忆的防膨胀上限（写入侧与 normalize 兜底共用）。 */
+export const TUTOR_THREAD_MESSAGES_MAX = 16;
+export const TUTOR_THREADS_MAX = 20;
+/** 全部线程序列化后的总字节硬顶。 */
+export const TUTOR_THREADS_MAX_BYTES = 65_536;
+/** 单条消息内容上限（user 侧在 API 再限 2000）。 */
+export const TUTOR_MESSAGE_MAX_CHARS = 4_000;
+
+export const WORKSPACE_SCHEMA_VERSION = 4;
 
 export interface WorkspaceState {
   version: typeof WORKSPACE_SCHEMA_VERSION;
@@ -218,6 +247,8 @@ export interface WorkspaceState {
   answerOverrides?: Record<string, { answer: string; updatedAt: string }>;
   /** F3：AI 长期学习画像（单槽；v3 起存在，旧数据缺省 = 尚未生成）。 */
   learningProfile?: LearningProfileSnapshot;
+  /** F4：Tutor 会话线程（insightId → thread；v4 起存在，≤20 个线程）。 */
+  tutorThreads?: Record<string, TutorThread>;
 }
 
 export type PublicMaterial = Omit<

@@ -54,7 +54,7 @@ function makeState(overrides: Partial<WorkspaceState> = {}): WorkspaceState {
         importance: 5,
         mastery: 25,
         trend: "高频",
-        sources: ["m1", "m2"],
+        sources: ["期末试卷A.pdf · 第3页", "课程讲义B · 第2章 极限"],
         summary: "极限的左右极限、夹逼准则与洛必达法则。",
       },
     ],
@@ -183,6 +183,13 @@ test("正常数据：五块齐备，masteryHistory 时间正序、只含匹配�
   assert.ok(context.riskSummary.length >= 1);
   assert.ok(context.riskSummary.every((risk) => risk.severity !== "INFO"));
   assert.ok(context.budget.bytes > 0);
+  // F4：sources 是 citation 的合法集合——sourceId 为确定性哈希，标签为真实来源串。
+  assert.equal(context.sources.length, 2);
+  assert.ok(context.sources.every((source) => /^src-[0-9a-f]{10}$/.test(source.sourceId)));
+  assert.deepEqual(context.sources.map((source) => source.label).sort(), [
+    "期末试卷A.pdf · 第3页",
+    "课程讲义B · 第2章 极限",
+  ]);
 });
 
 test("考点不存在 / 课程已删除 → undefined", () => {
@@ -210,7 +217,7 @@ test("输出不含 workspace 敏感字段：无 email/answers/auditLog/objectKey
   ]) {
     assert.ok(!serialized.includes(banned), `tutor context 不应泄漏 ${banned}`);
   }
-  // 顶层键封闭：只有约定的六块（+budget），没有 workspace 字段混入。
+  // 顶层键封闭：只有约定的七块（+budget），没有 workspace 字段混入。
   assert.deepEqual(Object.keys(context).sort(), [
     "budget",
     "insight",
@@ -218,6 +225,7 @@ test("输出不含 workspace 敏感字段：无 email/answers/auditLog/objectKey
     "masteryHistory",
     "recentMistakes",
     "riskSummary",
+    "sources",
   ]);
 });
 

@@ -5,10 +5,18 @@ import { mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from 
 import path from "node:path";
 import { dataDirectoryInput } from "../config";
 import { migrateWorkspaceRaw } from "../workspace-migrations";
-import { LEARNING_PROFILE_MAX_BYTES, WORKSPACE_SCHEMA_VERSION } from "../workspace-types";
+import {
+  LEARNING_PROFILE_MAX_BYTES,
+  TUTOR_MESSAGE_MAX_CHARS,
+  TUTOR_THREADS_MAX,
+  TUTOR_THREAD_MESSAGES_MAX,
+  TUTOR_THREADS_MAX_BYTES,
+  WORKSPACE_SCHEMA_VERSION,
+} from "../workspace-types";
 import type {
   LearningProfileHighlight,
   LearningProfileSnapshot,
+  TutorThread,
   WorkspaceState,
   AssessmentAttempt,
 } from "../workspace-types";
@@ -259,7 +267,68 @@ export function normalizeWorkspaceState(value: WorkspaceState): WorkspaceState {
       ? (candidate.answerOverrides as WorkspaceState["answerOverrides"])
       : {},
     learningProfile: sanitizeLearningProfile(candidate.learningProfile),
+    tutorThreads: sanitizeTutorThreads(candidate.tutorThreads),
   };
+}
+
+// ── F4：Tutor 线程的确定性兜底裁剪（磁盘旧数据 / 手工编辑共用）────────
+
+function sanitizeTutorMessage(value: unknown): TutorThread["messages"][number] | undefined {
+  if (!isRecord(value)) return undefined;
+  const role = value.role === "user" || value.role === "assistant" ? value.role : undefined;
+  const content = typeof value.content === "string" ? value.content.trim() : "";
+  const createdAt = typeof value.createdAt === "string" ? value.createdAt : "";
+  if (!role || !content || !createdAt || createdAt.length > 40) return undefined;
+  const citations = Array.isArray(value.citations)
+    ? value.citations.filter(
+        (id): id is string => typeof id === "string" && /^src-[0-9a-f]{10}$/.test(id),
+      )
+    : [];
+  return {
+    role,
+    content: content.slice(0, TUTOR_MESSAGE_MAX_CHARS),
+    ...(citations.length ? { citations: [...new Set(citations)] } : {}),
+    createdAt,
+  };
+}
+
+/** 结构校验 + 上限裁剪：无效线程丢弃，超限从最旧开始删。 */
+export function sanitizeTutorThreads(value: unknown): Record<string, TutorThread> {
+  if (!isRecord(value)) return {};
+  const threads: Record<string, TutorThread> = {};
+  for (const [insightId, raw] of Object.entries(value)) {
+    if (!insightId || insightId.length > 200 || !isRecord(raw)) continue;
+    const courseId = typeof raw.courseId === "string" ? raw.courseId : "";
+    const updatedAt = typeof raw.updatedAt === "string" ? raw.updatedAt : "";
+    const rawMessages = Array.isArray(raw.messages) ? raw.messages : [];
+    if (!courseId || !updatedAt || updatedAt.length > 40 || !rawMessages.length) continue;
+    const messages = rawMessages
+      .map(sanitizeTutorMessage)
+      .filter((message): message is TutorThread["messages"][number] => Boolean(message))
+      .slice(0, TUTOR_THREAD_MESSAGES_MAX);
+    if (!messages.length) continue;
+    threads[insightId] = {
+      insightId,
+      courseId,
+      updatedAt,
+      messages,
+    };
+  }
+  // 线程数与总字节硬顶：确定性淘汰最久未更新的线程。
+  const byRecency = Object.values(threads).sort((left, right) =>
+    right.updatedAt.localeCompare(left.updatedAt),
+  );
+  while (byRecency.length > TUTOR_THREADS_MAX) {
+    const dropped = byRecency.pop();
+    if (dropped) delete threads[dropped.insightId];
+  }
+  const totalBytes = () => Buffer.byteLength(JSON.stringify(threads), "utf8");
+  while (totalBytes() > TUTOR_THREADS_MAX_BYTES && byRecency.length) {
+    const dropped = byRecency.pop();
+    if (!dropped) break;
+    delete threads[dropped.insightId];
+  }
+  return threads;
 }
 
 // ── F3：学习画像快照的确定性裁剪（磁盘旧数据 / AI 输出共用）──────────────

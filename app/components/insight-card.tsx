@@ -1,6 +1,8 @@
 "use client";
 
+import { useState } from "react";
 import type { Insight } from "@/lib/types";
+import TutorPanel from "./tutor-panel";
 
 export default function InsightCard({
   insight,
@@ -10,6 +12,7 @@ export default function InsightCard({
   /** 忽略这个考点（不删除分析结果，可随时恢复）。 */
   onToggleHidden: () => void;
 }) {
+  const [tutorOpen, setTutorOpen] = useState(false);
   return (
     <article>
       <div className="insight-title">
@@ -34,9 +37,20 @@ export default function InsightCard({
         </div>
         <b>{insight.mastery}%</b>
       </div>
-      <button className="text-button insight-dismiss" type="button" onClick={onToggleHidden}>
-        忽略这个考点
-      </button>
+      <div className="insight-actions">
+        <button
+          className="text-button tutor-trigger"
+          type="button"
+          aria-expanded={tutorOpen}
+          onClick={() => setTutorOpen((current) => !current)}
+        >
+          ✦ {tutorOpen ? "收起 Tutor" : "问 Tutor"}
+        </button>
+        <button className="text-button insight-dismiss" type="button" onClick={onToggleHidden}>
+          忽略这个考点
+        </button>
+      </div>
+      {tutorOpen && <TutorPanel insight={insight} />}
     </article>
   );
 }
