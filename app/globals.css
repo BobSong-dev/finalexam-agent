@@ -3438,6 +3438,92 @@ textarea:focus-visible {
   cursor: default;
 }
 
+/* ── F1 · R2：AI 解读区（与 deterministic 风险事实视觉区分）───────── */
+.risk-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.risk-advice {
+  border-top: 1px dashed currentColor;
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.risk-advice-heading {
+  font-weight: 600;
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+.risk-advice-trigger {
+  align-self: flex-start;
+  background: transparent;
+  border: none;
+  padding: 0;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+  color: inherit;
+}
+
+.risk-advice-loading,
+.risk-advice-error {
+  font-size: 12px;
+  opacity: 0.9;
+}
+
+.risk-advice-retry {
+  align-self: flex-start;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  padding: 2px 10px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  color: inherit;
+}
+
+.risk-advice-summary {
+  font-size: 12.5px;
+}
+
+.risk-advice-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.risk-advice-entry b {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.risk-advice-entry small {
+  font-size: 12px;
+  opacity: 0.9;
+}
+
+.risk-advice-actions {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.risk-advice-encourage {
+  font-size: 12px;
+  opacity: 0.85;
+  font-style: italic;
+}
+
 .missed-actions {
   display: flex;
   align-items: center;

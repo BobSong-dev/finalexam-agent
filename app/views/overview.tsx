@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { Course, Insight, StudyTask } from "@/lib/types";
 import { TaskRow } from "../components/task-row";
 import type { View } from "../ui-types";
@@ -17,6 +17,16 @@ export interface RiskItem {
   title: string;
   reasons: string[];
   metrics: Record<string, number | string>;
+}
+
+/** F1 · R2：AI 解读 DTO（只含自然语言；事实字段一律来自 RiskItem）。 */
+interface RiskAdviceState {
+  status: "idle" | "loading" | "success" | "error";
+  summary?: string;
+  priorityRisks?: Array<{ riskId: string; explanation: string; action: string }>;
+  suggestedActions?: string[];
+  encouragement?: string;
+  unavailable?: boolean;
 }
 
 type OverviewProps = {
@@ -40,6 +50,124 @@ const SEVERITY_LABEL: Record<RiskItem["severity"], string> = {
   MEDIUM: "中风险",
   INFO: "提示",
 };
+
+/**
+ * AI 解读区（F1 · R2）：仅在用户展开并点击「AI 解读」后才请求；
+ * 以 risks 指纹（id+score+metrics）防重复——fingerprint 未变时
+ * 重新展开/收起不再请求。失败（含 AI 未配置 401）降级为轻提示，
+ * deterministic 风险区不受影响。
+ */
+function RiskAdviceSection({ risks }: { risks: RiskItem[] }) {
+  const [advice, setAdvice] = useState<RiskAdviceState>({ status: "idle" });
+  const fetchedFor = useRef("");
+
+  const fingerprint = risks
+    .map((risk) => `${risk.id}:${risk.score}:${JSON.stringify(risk.metrics)}`)
+    .join("|");
+
+  const request = useCallback(async () => {
+    setAdvice({ status: "loading" });
+    try {
+      const response = await fetch("/api/risks/advice", { method: "POST" });
+      if (response.status === 401 || response.status === 503) {
+        setAdvice({ status: "error", unavailable: true });
+        return;
+      }
+      if (!response.ok) {
+        setAdvice({ status: "error" });
+        return;
+      }
+      const payload = (await response.json()) as {
+        advice?: {
+          summary: string;
+          priorityRisks: Array<{ riskId: string; explanation: string; action: string }>;
+          suggestedActions: string[];
+          encouragement?: string;
+        };
+      };
+      if (!payload.advice) {
+        setAdvice({ status: "error" });
+        return;
+      }
+      setAdvice({
+        status: "success",
+        summary: payload.advice.summary,
+        priorityRisks: payload.advice.priorityRisks,
+        suggestedActions: payload.advice.suggestedActions,
+        encouragement: payload.advice.encouragement,
+      });
+    } catch {
+      setAdvice({ status: "error" });
+    }
+  }, []);
+
+  const load = () => {
+    if (advice.status === "loading") return;
+    // fingerprint 未变且已有成功/失败结果：不重复请求。
+    if (fetchedFor.current === fingerprint && advice.status !== "idle") return;
+    fetchedFor.current = fingerprint;
+    void request();
+  };
+
+  if (advice.status === "idle") {
+    return (
+      <button type="button" className="risk-advice-trigger" onClick={load}>
+        ✦ AI 解读
+      </button>
+    );
+  }
+  if (advice.status === "loading") {
+    return (
+      <div className="risk-advice" aria-busy="true">
+        <p className="risk-advice-heading">AI 解读</p>
+        <p className="risk-advice-loading">正在生成解读…</p>
+      </div>
+    );
+  }
+  if (advice.status === "error") {
+    return (
+      <div className="risk-advice" role="status">
+        <p className="risk-advice-heading">AI 解读</p>
+        <p className="risk-advice-error">
+          {advice.unavailable
+            ? "AI 解读暂不可用，以上风险数据仍可正常使用。"
+            : "AI 解读失败，以上风险数据仍可正常使用。"}
+        </p>
+        {!advice.unavailable && (
+          <button type="button" className="risk-advice-retry" onClick={load}>
+            重试
+          </button>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className="risk-advice">
+      <p className="risk-advice-heading">✦ AI 解读</p>
+      <p className="risk-advice-summary">{advice.summary}</p>
+      {advice.priorityRisks?.map((entry) => {
+        const risk = risks.find((item) => item.id === entry.riskId);
+        return (
+          <div className="risk-advice-entry" key={entry.riskId}>
+            <b>{risk ? `${risk.courseName} · ${SEVERITY_LABEL[risk.severity]}` : "风险项"}</b>
+            <p>{entry.explanation}</p>
+            <small>建议：{entry.action}</small>
+          </div>
+        );
+      })}
+      {advice.suggestedActions?.length ? (
+        <ul className="risk-advice-actions">
+          {advice.suggestedActions.map((action) => (
+            <li key={action}>{action}</li>
+          ))}
+        </ul>
+      ) : null}
+      {advice.encouragement ? (
+        <p className="risk-advice-encourage">{advice.encouragement}</p>
+      ) : null}
+    </div>
+  );
+}
 
 /** 只显示最高的一条 actionable 风险；无 actionable 时如有 INFO（考试已过）用普通提示态。 */
 function RiskStrip({ risks }: { risks: RiskItem[] }) {
@@ -67,11 +195,14 @@ function RiskStrip({ risks }: { risks: RiskItem[] }) {
           <span className="risk-toggle">{expanded ? "收起" : "查看原因"}</span>
         </button>
         {expanded && (
-          <ul className="risk-reasons">
-            {top.reasons.map((reason) => (
-              <li key={reason}>{reason}</li>
-            ))}
-          </ul>
+          <div className="risk-detail">
+            <ul className="risk-reasons">
+              {top.reasons.map((reason) => (
+                <li key={reason}>{reason}</li>
+              ))}
+            </ul>
+            <RiskAdviceSection risks={risks} />
+          </div>
         )}
       </div>
     );
