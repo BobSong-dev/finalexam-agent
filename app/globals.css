@@ -4650,3 +4650,57 @@ textarea:focus-visible {
     filter: brightness(0.92);
   }
 }
+
+/* ── F1 · R3：抢救方案预览卡 ───────────────────────────────────── */
+.risk-rescue {
+  border-top: 1px dashed currentColor;
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.risk-rescue-stats {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.risk-rescue-changes {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.risk-rescue-changes b {
+  font-weight: 600;
+  margin-right: 4px;
+}
+
+.risk-rescue-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.risk-rescue-cancel,
+.risk-rescue-apply {
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  padding: 4px 12px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  color: inherit;
+}
+
+.risk-rescue-apply {
+  background: currentColor;
+}
+
+.risk-rescue-cancel:disabled,
+.risk-rescue-apply:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

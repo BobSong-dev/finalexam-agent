@@ -169,8 +169,167 @@ function RiskAdviceSection({ risks }: { risks: RiskItem[] }) {
   );
 }
 
+/** F1 · R3：抢救方案预览 DTO（proposal + 确定性 diff）。 */
+interface RescuePreviewData {
+  summary: string;
+  movedCount: number;
+  droppedCount: number;
+  splitCount: number;
+  beforeCount: number;
+  afterCount: number;
+  changes: Array<{ type: string; taskId: string; reason: string }>;
+}
+
+type RescueState =
+  | { phase: "idle" }
+  | { phase: "loading" }
+  | { phase: "preview"; data: RescuePreviewData; riskIds: string[]; proposal: unknown }
+  | { phase: "applying" }
+  | { phase: "done" }
+  | { phase: "error"; message: string };
+
+const RESCUE_TYPE_LABEL: Record<string, string> = {
+  MOVE_TASK: "提前",
+  DROP_LOW_PRIORITY: "移除",
+  SPLIT_TASK: "拆分",
+};
+
+/** 抢救流（F1 · R3）：预览不写状态；应用必须用户显式确认。 */
+function RescueSection({ risks, onApplied }: { risks: RiskItem[]; onApplied: () => void }) {
+  const [state, setState] = useState<RescueState>({ phase: "idle" });
+  const actionable = risks.some((risk) => risk.severity === "HIGH" || risk.severity === "CRITICAL");
+
+  const generatePreview = async () => {
+    setState({ phase: "loading" });
+    try {
+      const response = await fetch("/api/plan/rescue/preview", { method: "POST" });
+      if (response.status === 400) {
+        setState({ phase: "error", message: "当前没有需要抢救的高风险。" });
+        return;
+      }
+      if (response.status === 401) {
+        setState({ phase: "error", message: "AI 未配置，无法生成抢救方案。" });
+        return;
+      }
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => ({}))) as { error?: string };
+        setState({ phase: "error", message: payload.error ?? "生成失败，请稍后重试。" });
+        return;
+      }
+      const payload = (await response.json()) as {
+        proposal: unknown;
+        preview: {
+          movedCount: number;
+          droppedCount: number;
+          splitCount: number;
+          beforeCount: number;
+          afterCount: number;
+          changes: RescuePreviewData["changes"];
+        };
+        riskIds: string[];
+      };
+      setState({
+        phase: "preview",
+        data: {
+          summary: (payload.proposal as { summary?: string })?.summary ?? "",
+          movedCount: payload.preview.movedCount,
+          droppedCount: payload.preview.droppedCount,
+          splitCount: payload.preview.splitCount,
+          beforeCount: payload.preview.beforeCount,
+          afterCount: payload.preview.afterCount,
+          changes: payload.preview.changes,
+        },
+        riskIds: payload.riskIds,
+        proposal: payload.proposal,
+      });
+    } catch {
+      setState({ phase: "error", message: "网络错误，请稍后重试。" });
+    }
+  };
+
+  const apply = async () => {
+    if (state.phase !== "preview") return;
+    setState({ phase: "applying" });
+    try {
+      const response = await fetch("/api/plan/rescue/apply", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ proposal: state.proposal, riskIds: state.riskIds }),
+      });
+      if (!response.ok) {
+        const payload = (await response.json().catch(() => ({}))) as { error?: string };
+        setState({ phase: "error", message: payload.error ?? "应用失败，请重新生成预览。" });
+        return;
+      }
+      setState({ phase: "done" });
+      onApplied();
+    } catch {
+      setState({ phase: "error", message: "网络错误，请重新生成预览。" });
+    }
+  };
+
+  if (!actionable) return null;
+  if (state.phase === "idle") {
+    return (
+      <button type="button" className="risk-advice-trigger" onClick={() => void generatePreview()}>
+        ⚡ 生成抢救方案
+      </button>
+    );
+  }
+  if (state.phase === "loading" || state.phase === "applying") {
+    return (
+      <p className="risk-advice-loading">
+        {state.phase === "loading" ? "正在生成抢救方案…" : "正在应用调整…"}
+      </p>
+    );
+  }
+  if (state.phase === "done") {
+    return <p className="risk-advice-loading">已应用调整，计划与风险已更新。</p>;
+  }
+  if (state.phase === "error") {
+    return (
+      <div>
+        <p className="risk-advice-error">{state.message}</p>
+        <button type="button" className="risk-advice-retry" onClick={() => void generatePreview()}>
+          重新生成
+        </button>
+      </div>
+    );
+  }
+  const { data } = state;
+  return (
+    <div className="risk-rescue">
+      <p className="risk-advice-heading">⚡ 抢救方案预览</p>
+      <p className="risk-advice-summary">{data.summary}</p>
+      <p className="risk-rescue-stats">
+        计划调整：提前 {data.movedCount} · 移除 {data.droppedCount} · 拆分 {data.splitCount}
+        （任务 {data.beforeCount} → {data.afterCount}）
+      </p>
+      <ul className="risk-rescue-changes">
+        {data.changes.map((change) => (
+          <li key={`${change.taskId}:${change.type}`}>
+            <b>[{RESCUE_TYPE_LABEL[change.type] ?? change.type}]</b> {change.reason}
+          </li>
+        ))}
+      </ul>
+      <div className="risk-rescue-actions">
+        <button
+          type="button"
+          className="risk-rescue-cancel"
+          onClick={() => setState({ phase: "idle" })}
+        >
+          取消
+        </button>
+        <button type="button" className="risk-rescue-apply" onClick={() => void apply()}>
+          应用调整
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** 只显示最高的一条 actionable 风险；无 actionable 时如有 INFO（考试已过）用普通提示态。 */
-function RiskStrip({ risks }: { risks: RiskItem[] }) {
+function RiskStrip({ risks, onRescueApplied }: { risks: RiskItem[]; onRescueApplied: () => void }) {
   const [expanded, setExpanded] = useState(false);
   const actionable = risks.filter((risk) => risk.severity !== "INFO");
   const top = actionable[0];
@@ -202,6 +361,7 @@ function RiskStrip({ risks }: { risks: RiskItem[] }) {
               ))}
             </ul>
             <RiskAdviceSection risks={risks} />
+            <RescueSection risks={risks} onApplied={onRescueApplied} />
           </div>
         )}
       </div>
@@ -346,7 +506,7 @@ export function Overview({
           <p className="empty-state">尚无今日任务。点击“重新排期”即可生成首个计划。</p>
         )}
       </div>
-      <RiskStrip risks={risks} />
+      <RiskStrip risks={risks} onRescueApplied={onRegenerate} />
       {missedCount > 0 && (
         <p className="missed-hint">有 {missedCount} 个错过的任务记录在学习计划页，可重新安排。</p>
       )}
