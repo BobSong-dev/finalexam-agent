@@ -1,7 +1,6 @@
 import "server-only";
 
 import {
-  PLAN_WINDOW_DAYS,
   WorkspaceStoreError,
   clone,
   emptyWorkspace,
@@ -44,7 +43,7 @@ export {
   recordPractice,
 } from "./store/practice";
 export type { PracticeResult, PracticeSessionInput, PracticeSubmission } from "./store/practice";
-import { isValidClockTime, rebuildTasksInState } from "./store/scheduling";
+import { rebuildTasksInState } from "./store/scheduling";
 
 export { isValidClockTime, clockTimeToMinutes } from "./store/scheduling";
 
@@ -97,16 +96,6 @@ import {
 } from "./workspace-types";
 
 const COURSE_COLORS = ["#6d5dfc", "#10a98b", "#ed8b4a", "#3278c7", "#b863c8", "#d55d78"];
-
-export function isValidTimeZone(value: string): boolean {
-  if (typeof value !== "string" || !value.trim() || value.length > 64) return false;
-  try {
-    new Intl.DateTimeFormat("en-CA", { timeZone: value.trim() });
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 export async function upsertProcessingJob(
   input: Omit<ProcessingJob, "startedAt" | "updatedAt" | "bootId"> & {
@@ -446,206 +435,12 @@ export {
   resolveSharedReport,
   unlockSharedMaterial,
 } from "./store/community";
-
-type EditableWorkspaceProfile = Pick<
-  WorkspaceState["profile"],
-  "displayName" | "email" | "school" | "examGoal" | "timezone" | "studyDayStart"
->;
-type WorkspaceProfilePatch = Partial<EditableWorkspaceProfile>;
-
-interface PreparedProfileUpdate {
-  profile: WorkspaceState["profile"];
-  changed: boolean;
-  verificationBoundaryChanged: boolean;
-  scheduleChanged: boolean;
-}
-
-function prepareProfileUpdate(
-  state: WorkspaceState,
-  input: WorkspaceProfilePatch,
-): PreparedProfileUpdate {
-  const displayName =
-    typeof input.displayName === "string" ? input.displayName.trim() : state.profile.displayName;
-  const email =
-    typeof input.email === "string" ? input.email.trim().toLowerCase() : state.profile.email;
-  const school = typeof input.school === "string" ? input.school.trim() : state.profile.school;
-  const examGoal =
-    typeof input.examGoal === "string" ? input.examGoal.trim() : state.profile.examGoal;
-  const timezone =
-    typeof input.timezone === "string" && input.timezone.trim()
-      ? input.timezone.trim()
-      : state.profile.timezone;
-  const studyDayStart =
-    typeof input.studyDayStart === "string" && input.studyDayStart.trim()
-      ? input.studyDayStart.trim()
-      : state.profile.studyDayStart;
-  if (
-    displayName.length > 80 ||
-    email.length > 160 ||
-    school.length > 120 ||
-    examGoal.length > 240
-  ) {
-    throw new WorkspaceStoreError("个人资料字段超出允许长度。", 400);
-  }
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    throw new WorkspaceStoreError("邮箱格式无效。", 400);
-  }
-  if (!isValidTimeZone(timezone))
-    throw new WorkspaceStoreError("时区无效，请使用 IANA 时区名，例如 Asia/Shanghai。", 400);
-  if (!isValidClockTime(studyDayStart))
-    throw new WorkspaceStoreError("每日学习开始时间必须是 HH:MM。", 400);
-  const verificationBoundaryChanged =
-    email !== state.profile.email || school !== state.profile.school;
-  const scheduleChanged =
-    timezone !== state.profile.timezone || studyDayStart !== state.profile.studyDayStart;
-  const profile = {
-    ...state.profile,
-    displayName,
-    email,
-    school,
-    examGoal,
-    timezone,
-    studyDayStart,
-    // A manually edited email or school must never retain a previous
-    // verification grant. The next OTP verification re-establishes the
-    // school boundary from the configured domain mapping.
-    verified: verificationBoundaryChanged ? false : state.profile.verified,
-  };
-  return {
-    profile,
-    changed:
-      displayName !== state.profile.displayName ||
-      email !== state.profile.email ||
-      school !== state.profile.school ||
-      examGoal !== state.profile.examGoal ||
-      timezone !== state.profile.timezone ||
-      studyDayStart !== state.profile.studyDayStart ||
-      profile.verified !== state.profile.verified,
-    verificationBoundaryChanged,
-    scheduleChanged,
-  };
-}
-
-function appendProfileUpdateAudit(state: WorkspaceState, update: PreparedProfileUpdate): void {
-  appendAudit(state, "profile.updated", "workspace", {
-    hasEmail: Boolean(update.profile.email),
-    hasSchool: Boolean(update.profile.school),
-    verificationReset: update.verificationBoundaryChanged,
-    scheduleChanged: update.scheduleChanged,
-  });
-}
-
-export async function updateWorkspaceProfile(
-  input: Partial<WorkspaceState["profile"]>,
-): Promise<WorkspaceState> {
-  return mutateWorkspace((state) => {
-    const update = prepareProfileUpdate(state, input);
-    state.profile = update.profile;
-    // A changed timezone or first study slot shifts the whole plan window.
-    if (update.scheduleChanged) rebuildTasksInState(state);
-    appendProfileUpdateAudit(state, update);
-    return clone(state);
-  });
-}
-
-function normalizeAvailabilityInput(input: unknown): WorkspaceState["availability"] {
-  // The persisted plan window is a rolling 7 days (rollAvailabilityForward
-  // normalizes to exactly PLAN_WINDOW_DAYS entries). Accepting more would
-  // silently drop the extra days on the next mutation, so the contract is
-  // aligned with what is actually honored.
-  if (!Array.isArray(input) || input.length < 1 || input.length > PLAN_WINDOW_DAYS) {
-    throw new WorkspaceStoreError(`可用时间必须包含 1–${PLAN_WINDOW_DAYS} 天。`, 400);
-  }
-  const entries = input.map((value) => {
-    if (!value || typeof value !== "object" || Array.isArray(value))
-      throw new WorkspaceStoreError("可用时间格式无效。", 400);
-    const item = value as { date?: unknown; minutes?: unknown };
-    if (
-      typeof item.date !== "string" ||
-      !isValidDateOnly(item.date) ||
-      typeof item.minutes !== "number" ||
-      !Number.isInteger(item.minutes) ||
-      item.minutes < 0 ||
-      item.minutes > 720
-    ) {
-      throw new WorkspaceStoreError("可用时间必须是有效日期和 0–720 的整数分钟。", 400);
-    }
-    return { date: item.date, minutes: item.minutes };
-  });
-  const dates = new Set<string>();
-  for (const item of entries) {
-    if (dates.has(item.date)) throw new WorkspaceStoreError("可用时间日期不能重复。", 400);
-    dates.add(item.date);
-  }
-  return entries.sort((left, right) => left.date.localeCompare(right.date));
-}
-
-function availabilityMatches(
-  left: WorkspaceState["availability"],
-  right: WorkspaceState["availability"],
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every((entry, index) => {
-      const other = right[index];
-      return Boolean(other && entry.date === other.date && entry.minutes === other.minutes);
-    })
-  );
-}
-
-export async function updateAvailability(input: unknown): Promise<WorkspaceState> {
-  const entries = normalizeAvailabilityInput(input);
-  return mutateWorkspace((state) => {
-    state.availability = entries;
-    rebuildTasksInState(state);
-    appendAudit(state, "availability.updated", "workspace", { days: entries.length });
-    return clone(state);
-  });
-}
-
-/** Apply profile and availability fields as one all-or-nothing PATCH. */
-export async function updateWorkspacePatch(
-  input: WorkspaceProfilePatch & { availability?: unknown },
-): Promise<WorkspaceState> {
-  // Availability validation is state-independent. Run it before entering the
-  // mutation so an invalid combined request cannot persist its profile half.
-  const availabilityProvided = input.availability !== undefined;
-  const availability = availabilityProvided
-    ? normalizeAvailabilityInput(input.availability)
-    : undefined;
-  const profileProvided = [
-    input.displayName,
-    input.email,
-    input.school,
-    input.examGoal,
-    input.timezone,
-    input.studyDayStart,
-  ].some((value) => typeof value === "string");
-
-  const state = await mutateWorkspaceConditionally((current) => {
-    const profileUpdate = profileProvided ? prepareProfileUpdate(current, input) : undefined;
-    const availabilityChanged = Boolean(
-      availability && !availabilityMatches(current.availability, availability),
-    );
-    if (profileUpdate?.changed) current.profile = profileUpdate.profile;
-    if (availability && availabilityChanged) current.availability = availability;
-
-    if (profileUpdate?.scheduleChanged || availabilityChanged) rebuildTasksInState(current);
-    if (profileUpdate?.changed) appendProfileUpdateAudit(current, profileUpdate);
-    if (availabilityChanged)
-      appendAudit(current, "availability.updated", "workspace", {
-        days: availability?.length ?? 0,
-      });
-
-    return {
-      changed: Boolean(profileUpdate?.changed || availabilityChanged),
-      // Return the live object so the conditional wrapper's updatedAt change
-      // is visible before the outer clone is made.
-      result: current,
-    };
-  });
-  return clone(state);
-}
+export {
+  isValidTimeZone,
+  updateAvailability,
+  updateWorkspacePatch,
+  updateWorkspaceProfile,
+} from "./store/profile";
 
 function normalizeInputText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
