@@ -284,7 +284,7 @@ test("考点已删除的孤儿线程在下一次 Tutor 写入时被清理", asyn
 
 // ── P. 旧 schema 迁移 ────────────────────────────────────────────────
 
-test("P: v3 workspace（无 tutorThreads）→ 迁移到 v4 并保留备份", async () => {
+test("P: v3 workspace（无 tutorThreads）→ 迁移到当前 schema 并保留备份", async () => {
   const previousDataDirectory = process.env.FINALE_DATA_DIR;
   const directory = await mkdtemp(path.join(os.tmpdir(), "finale-tutor-migrate-"));
   process.env.FINALE_DATA_DIR = directory;
@@ -294,7 +294,6 @@ test("P: v3 workspace（无 tutorThreads）→ 迁移到 v4 并保留备份", as
     await writeFile(path.join(directory, "workspace.json"), JSON.stringify(v3), "utf8");
     const state = await getWorkspace();
     assert.equal(state.version, WORKSPACE_SCHEMA_VERSION);
-    assert.equal(state.version, 4);
     assert.deepEqual(state.tutorThreads, {});
     const backup = JSON.parse(
       await readFile(path.join(directory, "workspace.v3.bak.json"), "utf8"),
@@ -305,7 +304,7 @@ test("P: v3 workspace（无 tutorThreads）→ 迁移到 v4 并保留备份", as
     ) as {
       version: number;
     };
-    assert.equal(persisted.version, 4);
+    assert.equal(persisted.version, WORKSPACE_SCHEMA_VERSION);
   } finally {
     if (previousDataDirectory === undefined) delete process.env.FINALE_DATA_DIR;
     else process.env.FINALE_DATA_DIR = previousDataDirectory;

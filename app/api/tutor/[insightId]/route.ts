@@ -93,7 +93,14 @@ export const POST = withRoute<RouteContext<"/api/tutor/[insightId]">>(
             return {
               sourceId,
               label: labelBySource.get(sourceId)?.label ?? "来源已更新",
-              ...(chunk ? { preview: `${chunk.text.slice(0, PREVIEW_MAX)}…` } : {}),
+              ...(chunk
+                ? {
+                    preview: `${chunk.text.slice(0, PREVIEW_MAX)}…`,
+                    materialId: chunk.materialId,
+                    location: chunk.location,
+                    quote: chunk.text.slice(0, 200),
+                  }
+                : {}),
             };
           }),
           followUps: reply.followUps,

@@ -183,10 +183,24 @@ const migrateV3ToV4: WorkspaceMigration = {
   },
 };
 
+/**
+ * v4 → v5（F6）：浅迁移。新增可选字段 calendarToken / reminderState /
+ * digestState 与 profile.learningNotifications，无结构搬迁——缺省语义 =
+ * 未订阅日历、无提醒状态、未开启通知，normalize 层兜底裁剪。
+ */
+const migrateV4ToV5: WorkspaceMigration = {
+  from: 4,
+  to: 5,
+  apply(raw) {
+    return { ...raw, version: 5 };
+  },
+};
+
 export const WORKSPACE_MIGRATIONS: readonly WorkspaceMigration[] = [
   migrateV1ToV2,
   migrateV2ToV3,
   migrateV3ToV4,
+  migrateV4ToV5,
 ];
 
 export function migrateWorkspaceRaw(

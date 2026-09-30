@@ -104,6 +104,37 @@ export default function ProfileModal({
           />
         </label>
       </div>
+      <section className="notification-prefs">
+        <b>主动学习通知</b>
+        <small>默认全部关闭；开启后由部署环境配置的定时任务发送到上面的邮箱。</small>
+        <div className="notification-toggles">
+          {(
+            [
+              ["dailyDigest", "每日学习简报（当天任务 / 风险 / 复习）"],
+              ["weeklyDigest", "每周学习简报（7 天总结 / 强弱项 / 趋势）"],
+              ["riskAlerts", "简报中包含高风险提醒"],
+            ] as const
+          ).map(([key, label]) => (
+            <label key={key}>
+              <input
+                type="checkbox"
+                checked={draft.learningNotifications?.[key] ?? false}
+                onChange={(event) =>
+                  onChange({
+                    learningNotifications: {
+                      dailyDigest: draft.learningNotifications?.dailyDigest ?? false,
+                      weeklyDigest: draft.learningNotifications?.weeklyDigest ?? false,
+                      riskAlerts: draft.learningNotifications?.riskAlerts ?? false,
+                      [key]: event.target.checked,
+                    },
+                  })
+                }
+              />
+              {label}
+            </label>
+          ))}
+        </div>
+      </section>
       <section className={`verification-card ${profile?.verified ? "verified" : ""}`}>
         <div>
           <b>

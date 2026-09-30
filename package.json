@@ -16,6 +16,8 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test": "node --conditions=react-server --import tsx --test tests/*.test.ts",
     "eval:ai": "node --conditions=react-server --import tsx scripts/run-ai-evals.ts",
+    "eval:ai:baseline": "node --conditions=react-server --import tsx scripts/eval-ai-cli.ts baseline",
+    "eval:ai:compare": "node --conditions=react-server --import tsx scripts/eval-ai-cli.ts compare",
     "test:http": "npm run build && node scripts/http-e2e-smoke.mjs",
     "test:e2e": "npm run build && playwright test"
   },

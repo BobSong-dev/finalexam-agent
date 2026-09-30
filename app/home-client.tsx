@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AiStatus } from "@/lib/ai-types";
 import type { Course, Material } from "@/lib/types";
 import type { PublicWorkspaceState } from "@/lib/workspace-types";
@@ -16,6 +16,7 @@ import { useWorkspace } from "./hooks/use-workspace";
 import { useWorkspaceActions } from "./hooks/use-workspace-actions";
 import { useWorkspaceSelection } from "./hooks/use-workspace-selection";
 import { useStudyRisks } from "./hooks/use-study-risks";
+import { SOURCE_FOCUS_EVENT, type SourceFocusDetail } from "./source-focus";
 import { courseById, initials } from "./ui-helpers";
 import type { View } from "./ui-types";
 import ViewRouter from "./views/view-router";
@@ -48,14 +49,36 @@ export default function HomeClient({
   );
   const [practiceKnowledge, setPracticeKnowledge] = useState("");
   const [detailMaterial, setDetailMaterial] = useState<Material | null>(null);
+  /** F6 深链：打开资料详情时希望高亮/滚动到的 evidence 位置。 */
+  const [sourceHighlight, setSourceHighlight] = useState<
+    { location?: string; quote?: string } | undefined
+  >(undefined);
   const [toast, setToast] = useState("");
   const toastTimer = useRef<number | undefined>(undefined);
 
   const notify = useCallback((message: string) => {
     setToast(message);
     window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(""), 4500);
+    window.setTimeout(() => setToast(""), 4500);
   }, []);
+
+  // F6 深链：Tutor citation 点击 → 资料分析视图 + 打开对应资料详情。
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<SourceFocusDetail>).detail;
+      if (!detail?.materialId) return;
+      const material = workspace?.materials.find((item) => item.id === detail.materialId);
+      if (!material) {
+        notify("该资料已不在工作区，无法定位。");
+        return;
+      }
+      selection.navigate("资料分析", material.courseId);
+      setSourceHighlight({ location: detail.location, quote: detail.quote });
+      setDetailMaterial(material);
+    };
+    window.addEventListener(SOURCE_FOCUS_EVENT, handler);
+    return () => window.removeEventListener(SOURCE_FOCUS_EVENT, handler);
+  }, [workspace?.materials, selection, notify]);
 
   const ai = useAiSession(initialAiStatus);
   const practice = usePractice(notify, applyWorkspace);
@@ -274,7 +297,11 @@ export default function HomeClient({
         <AnalysisDetail
           title={detailMaterial.name}
           analysis={workspace.documentAnalyses[detailMaterial.id]!}
-          onClose={() => setDetailMaterial(null)}
+          highlight={sourceHighlight}
+          onClose={() => {
+            setDetailMaterial(null);
+            setSourceHighlight(undefined);
+          }}
         />
       )}
 

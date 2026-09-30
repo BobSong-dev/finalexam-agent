@@ -36,6 +36,14 @@ export interface MaterialAnalysisLease {
   startedAt: string;
 }
 
+/** F6：主动学习通知偏好（默认全部关闭，用户主动开启）。 */
+export interface LearningNotificationPrefs {
+  dailyDigest: boolean;
+  weeklyDigest: boolean;
+  /** 是否在学习简报中包含 HIGH/CRITICAL 风险段（不单独发事件邮件）。 */
+  riskAlerts: boolean;
+}
+
 export interface WorkspaceProfile {
   id: string;
   displayName: string;
@@ -48,6 +56,7 @@ export interface WorkspaceProfile {
   /** First study slot of the day, "HH:MM" in the profile timezone. */
   studyDayStart: string;
   aiUsage?: AiTokenUsage;
+  learningNotifications?: LearningNotificationPrefs;
 }
 
 export interface AssessmentAttemptItem {
@@ -207,7 +216,26 @@ export const TUTOR_THREADS_MAX_BYTES = 65_536;
 /** 单条消息内容上限（user 侧在 API 再限 2000）。 */
 export const TUTOR_MESSAGE_MAX_CHARS = 4_000;
 
-export const WORKSPACE_SCHEMA_VERSION = 4;
+/** F6：日历订阅凭据——只存哈希；token 明文仅在签发响应中出现一次。 */
+export interface CalendarSubscription {
+  tokenHash: string;
+  createdAt: string;
+}
+
+/** F6：提醒送达状态（只记 id 级元数据，不持久化提醒内容；≤100 条）。 */
+export interface ReminderDelivery {
+  lastDeliveredAt: string;
+  dismissedUntil?: string;
+  lastFingerprint?: string;
+}
+
+/** F6：digest 发送幂等锚点（发送成功后才写入）。 */
+export interface DigestState {
+  lastDailyDigestDate?: string;
+  lastWeeklyDigestWeek?: string;
+}
+
+export const WORKSPACE_SCHEMA_VERSION = 5;
 
 export interface WorkspaceState {
   version: typeof WORKSPACE_SCHEMA_VERSION;
@@ -249,6 +277,12 @@ export interface WorkspaceState {
   learningProfile?: LearningProfileSnapshot;
   /** F4：Tutor 会话线程（insightId → thread；v4 起存在，≤20 个线程）。 */
   tutorThreads?: Record<string, TutorThread>;
+  /** F6：日历订阅 token（单槽哈希；v5 起存在）。 */
+  calendarToken?: CalendarSubscription;
+  /** F6：提醒送达/忽略状态（reminderId → 元数据；≤100 条）。 */
+  reminderState?: Record<string, ReminderDelivery>;
+  /** F6：digest 幂等状态。 */
+  digestState?: DigestState;
 }
 
 export type PublicMaterial = Omit<

@@ -3817,6 +3817,226 @@ textarea:focus-visible {
   color: var(--brand);
 }
 
+/* ── F6：站内提醒条 ──────────────────────────────────────────────── */
+.reminder-strip {
+  margin-top: 20px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reminder-heading {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+
+.reminder-heading span {
+  color: var(--brand);
+}
+
+.reminder-strip ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reminder-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-left: 3px solid var(--brand);
+  border-radius: 8px;
+  background: #f8fafc;
+  padding: 8px 12px;
+}
+
+.reminder-item.severity-critical {
+  border-left-color: #dc2626;
+}
+
+.reminder-item.severity-high {
+  border-left-color: #ea580c;
+}
+
+.reminder-item.severity-medium {
+  border-left-color: var(--brand);
+}
+
+.reminder-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.reminder-text b {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.reminder-text small {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.reminder-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.reminder-actions button {
+  border: 1px solid var(--border);
+  background: #ffffff;
+  border-radius: 8px;
+  padding: 3px 12px;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--text-strong);
+  cursor: pointer;
+}
+
+.reminder-actions button:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+.reminder-actions .reminder-dismiss {
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* ── F6：日历订阅卡片（学习计划页）────────────────────────────────── */
+.calendar-card {
+  margin-top: 20px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.calendar-card .card-top {
+  margin-bottom: 0;
+}
+
+.calendar-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.6;
+}
+
+.calendar-url {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.calendar-url code {
+  flex: 1;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font: 11.5px var(--font-mono), "DM Mono", monospace;
+  color: var(--text-strong);
+  word-break: break-all;
+}
+
+.calendar-url button,
+.calendar-card .card-top button {
+  border: none;
+  border-radius: 8px;
+  padding: 6px 14px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--brand);
+  color: #ffffff;
+  cursor: pointer;
+}
+
+.calendar-active {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.calendar-error {
+  margin: 0;
+  font-size: 12px;
+  color: #b91c1c;
+}
+
+/* ── F6：Tutor citation 深链 + 资料高亮 ──────────────────────────── */
+.tutor-citation-link {
+  cursor: pointer;
+  font: inherit;
+  border: none;
+  padding: 1px 8px;
+}
+
+.tutor-citation-link:hover {
+  text-decoration: underline;
+}
+
+.detail-highlighted {
+  border-left: 3px solid var(--brand);
+  background: var(--brand-soft);
+  border-radius: 8px;
+  padding-left: 10px;
+}
+
+/* ── F6：通知偏好（个人资料弹窗）─────────────────────────────────── */
+.notification-prefs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+
+.notification-prefs b {
+  font-size: 13px;
+  color: var(--text-strong);
+}
+
+.notification-prefs small {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.notification-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.notification-toggles label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-strong);
+  cursor: pointer;
+}
+
 .tutor-panel {
   margin-top: 12px;
   border: 1px solid var(--border);

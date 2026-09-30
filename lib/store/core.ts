@@ -268,6 +268,66 @@ export function normalizeWorkspaceState(value: WorkspaceState): WorkspaceState {
       : {},
     learningProfile: sanitizeLearningProfile(candidate.learningProfile),
     tutorThreads: sanitizeTutorThreads(candidate.tutorThreads),
+    calendarToken: sanitizeCalendarToken(candidate.calendarToken),
+    reminderState: sanitizeReminderState(candidate.reminderState),
+    digestState: sanitizeDigestState(candidate.digestState),
+  };
+}
+
+// ── F6：日历 token / 提醒状态 / digest 状态的确定性兜底 ────────────────
+
+function sanitizeCalendarToken(value: unknown): WorkspaceState["calendarToken"] {
+  if (!isRecord(value)) return undefined;
+  const tokenHash = typeof value.tokenHash === "string" ? value.tokenHash.trim() : "";
+  const createdAt = typeof value.createdAt === "string" ? value.createdAt : "";
+  if (!/^[0-9a-f]{64}$/.test(tokenHash) || !createdAt || createdAt.length > 40) return undefined;
+  return { tokenHash, createdAt };
+}
+
+/** 只保留合法 id 的最近 100 条送达记录（按 lastDeliveredAt 淘汰最旧）。 */
+function sanitizeReminderState(value: unknown): WorkspaceState["reminderState"] {
+  if (!isRecord(value)) return undefined;
+  const entries: Array<[string, NonNullable<WorkspaceState["reminderState"]>[string]]> = [];
+  for (const [id, raw] of Object.entries(value)) {
+    if (!id || id.length > 120 || !isRecord(raw)) continue;
+    const lastDeliveredAt = typeof raw.lastDeliveredAt === "string" ? raw.lastDeliveredAt : "";
+    const dismissedUntil = typeof raw.dismissedUntil === "string" ? raw.dismissedUntil : undefined;
+    const lastFingerprint =
+      typeof raw.lastFingerprint === "string" ? raw.lastFingerprint.slice(0, 128) : undefined;
+    if (!lastDeliveredAt || lastDeliveredAt.length > 40) continue;
+    entries.push([
+      id,
+      {
+        lastDeliveredAt,
+        ...(dismissedUntil && dismissedUntil.length <= 40 ? { dismissedUntil } : {}),
+        ...(lastFingerprint ? { lastFingerprint } : {}),
+      },
+    ]);
+  }
+  if (!entries.length) return undefined;
+  // 与 store/reminders 相同的平局语义：同一时刻后写入的优先保留。
+  entries
+    .reverse()
+    .sort((left, right) => right[1].lastDeliveredAt.localeCompare(left[1].lastDeliveredAt));
+  return Object.fromEntries(entries.slice(0, 100));
+}
+
+function sanitizeDigestState(value: unknown): WorkspaceState["digestState"] {
+  if (!isRecord(value)) return undefined;
+  const lastDailyDigestDate =
+    typeof value.lastDailyDigestDate === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(value.lastDailyDigestDate)
+      ? value.lastDailyDigestDate
+      : undefined;
+  const lastWeeklyDigestWeek =
+    typeof value.lastWeeklyDigestWeek === "string" &&
+    /^\d{4}-W\d{2}$/.test(value.lastWeeklyDigestWeek)
+      ? value.lastWeeklyDigestWeek
+      : undefined;
+  if (!lastDailyDigestDate && !lastWeeklyDigestWeek) return undefined;
+  return {
+    ...(lastDailyDigestDate ? { lastDailyDigestDate } : {}),
+    ...(lastWeeklyDigestWeek ? { lastWeeklyDigestWeek } : {}),
   };
 }
 

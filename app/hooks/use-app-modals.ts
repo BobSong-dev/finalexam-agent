@@ -74,6 +74,11 @@ export function useAppModals(
       examGoal: current?.examGoal ?? DEFAULT_PROFILE.examGoal,
       timezone: current?.timezone ?? DEFAULT_PROFILE.timezone,
       studyDayStart: current?.studyDayStart ?? DEFAULT_PROFILE.studyDayStart,
+      learningNotifications: current?.learningNotifications ?? {
+        dailyDigest: false,
+        weeklyDigest: false,
+        riskAlerts: false,
+      },
     });
     setOtpEmail(current?.email ?? "");
     setOtpCode("");

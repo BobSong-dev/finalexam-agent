@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Insight } from "@/lib/types";
+import { openSourceFocus } from "../source-focus";
 
 /**
  * F4 · Tutor 对话面板（每个考点内联展开，自包含拉取）。
@@ -24,6 +25,10 @@ interface TutorSourceDto {
   label: string;
   /** evidence 片段预览（≤80 字 + 省略号；label-only 来源缺省）。 */
   preview?: string;
+  /** F6 深链：服务端 mapping 携带的资料定位（label-only 来源缺省）。 */
+  materialId?: string;
+  location?: string;
+  quote?: string;
 }
 
 /** 错题焦点引用：练习页入口传入；服务端据此重建权威上下文。 */
@@ -191,11 +196,35 @@ export default function TutorPanel({ insight, focus }: { insight: Insight; focus
             {message.role === "assistant" && message.citations?.length ? (
               <div className="tutor-citations">
                 <span>来源：</span>
-                {message.citations.map((sourceId) => (
-                  <span className="tutor-citation" key={sourceId}>
-                    ⌁ {sourceFor(sourceId)?.label ?? "来源已更新"}
-                  </span>
-                ))}
+                {message.citations.map((sourceId) => {
+                  const source = sourceFor(sourceId);
+                  const label = source?.label ?? "来源已更新";
+                  // F6 深链：有 materialId 的 citation 可点击跳到资料详情。
+                  if (source?.materialId) {
+                    return (
+                      <button
+                        type="button"
+                        className="tutor-citation tutor-citation-link"
+                        key={sourceId}
+                        title={source.location ? `定位到 ${source.location}` : "打开资料详情"}
+                        onClick={() =>
+                          openSourceFocus({
+                            materialId: source.materialId!,
+                            location: source.location,
+                            quote: source.quote,
+                          })
+                        }
+                      >
+                        ⌁ {label}
+                      </button>
+                    );
+                  }
+                  return (
+                    <span className="tutor-citation" key={sourceId}>
+                      ⌁ {label}
+                    </span>
+                  );
+                })}
                 {message.citations
                   .map((sourceId) => sourceFor(sourceId)?.preview)
                   .filter((preview): preview is string => Boolean(preview))

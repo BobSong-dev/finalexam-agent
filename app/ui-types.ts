@@ -42,6 +42,12 @@ export type ProfileDraft = {
   examGoal: string;
   timezone: string;
   studyDayStart: string;
+  /** F6：主动学习通知偏好（默认全关）。 */
+  learningNotifications?: {
+    dailyDigest: boolean;
+    weeklyDigest: boolean;
+    riskAlerts: boolean;
+  };
 };
 
 export type CourseDraft = {

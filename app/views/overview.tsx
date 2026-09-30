@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Course, Insight, StudyTask } from "@/lib/types";
 import { TaskRow } from "../components/task-row";
 import type { View } from "../ui-types";
@@ -416,6 +416,98 @@ function ProfileHighlightList({
   );
 }
 
+/** F6：站内提醒 DTO（与服务端 LearningReminder 的公开字段一致）。 */
+interface ReminderItem {
+  id: string;
+  type: string;
+  severity: "INFO" | "MEDIUM" | "HIGH" | "CRITICAL";
+  title: string;
+  reasons: string[];
+  actionTarget: "plan" | "practice" | "risks";
+}
+
+const REMINDER_ACTION_LABEL: Record<ReminderItem["actionTarget"], View> = {
+  plan: "学习计划",
+  practice: "练习测验",
+  risks: "总览",
+};
+
+/**
+ * F6 · PART B：今日提醒条（确定性规则产出；最多展示 5 条）。
+ * 「暂时忽略」写入服务端 reminderState（当天不再出现）；跳转按
+ * actionTarget 导航。网络失败静默——提醒缺席不影响页面。
+ */
+function ReminderStrip({ onNavigate }: { onNavigate: (view: View) => void }) {
+  const [reminders, setReminders] = useState<ReminderItem[]>([]);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const response = await fetch("/api/reminders", { cache: "no-store" });
+        if (!response.ok) return;
+        const payload = (await response.json()) as { reminders?: ReminderItem[] };
+        if (!cancelled) setReminders(payload.reminders ?? []);
+      } catch {
+        // 提醒是增强信息：失败静默。
+      } finally {
+        if (!cancelled) setLoaded(true);
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const dismiss = async (id: string) => {
+    setReminders((current) => current.filter((item) => item.id !== id));
+    try {
+      await fetch(`/api/reminders/${encodeURIComponent(id)}/dismiss`, { method: "POST" });
+    } catch {
+      // 本地已隐藏；下次读取仍是服务端真相。
+    }
+  };
+
+  if (!loaded || !reminders.length) return null;
+  return (
+    <div className="reminder-strip" role="status">
+      <p className="reminder-heading">
+        <span aria-hidden="true">✦</span> 今日提醒
+      </p>
+      <ul>
+        {reminders.map((reminder) => (
+          <li
+            key={reminder.id}
+            className={`reminder-item severity-${reminder.severity.toLowerCase()}`}
+          >
+            <div className="reminder-text">
+              <b>{reminder.title}</b>
+              {reminder.reasons[0] ? <small>{reminder.reasons[0]}</small> : null}
+            </div>
+            <div className="reminder-actions">
+              <button
+                type="button"
+                onClick={() => onNavigate(REMINDER_ACTION_LABEL[reminder.actionTarget])}
+              >
+                查看
+              </button>
+              <button
+                type="button"
+                className="reminder-dismiss"
+                onClick={() => void dismiss(reminder.id)}
+              >
+                忽略
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /**
  * F3：学习画像展示入口。确定性信号（优势/薄弱点/常见错误）始终可看，
  * AI 画像（narrative + 总结）是增强层：未生成时可一键生成，未配置 AI 时
@@ -666,6 +758,7 @@ export function Overview({
           <p className="empty-state">尚无今日任务。点击“重新排期”即可生成首个计划。</p>
         )}
       </div>
+      <ReminderStrip onNavigate={onNavigate} />
       <RiskStrip risks={risks} onRescueApplied={onRegenerate} />
       {missedCount > 0 && (
         <p className="missed-hint">有 {missedCount} 个错过的任务记录在学习计划页，可重新安排。</p>

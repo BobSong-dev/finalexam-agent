@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { Availability, Course, StudyTask } from "@/lib/types";
 import { examPhaseLabel } from "@/lib/plan-engine";
+import CalendarSubscribeCard from "../components/calendar-subscribe-card";
 import { courseById, daysUntilExam, formatExamDate, formatWeekday } from "../ui-helpers";
 
 type PlanViewProps = {
@@ -81,6 +82,8 @@ export default function PlanView(props: PlanViewProps) {
       </div>
 
       <PhasesOverview courseList={courseList} today={today} />
+
+      <CalendarSubscribeCard />
 
       <section className="availability-editor">
         <div className="section-heading">

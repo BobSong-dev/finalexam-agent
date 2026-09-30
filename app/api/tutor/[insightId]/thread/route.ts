@@ -42,7 +42,14 @@ export const GET = withRoute<RouteContext<"/api/tutor/[insightId]/thread">>(
           const chunk = evidenceBySource.get(source.sourceId);
           return {
             ...source,
-            ...(chunk ? { preview: `${chunk.text.slice(0, PREVIEW_MAX)}…` } : {}),
+            ...(chunk
+              ? {
+                  preview: `${chunk.text.slice(0, PREVIEW_MAX)}…`,
+                  materialId: chunk.materialId,
+                  location: chunk.location,
+                  quote: chunk.text.slice(0, 200),
+                }
+              : {}),
           };
         }),
       },

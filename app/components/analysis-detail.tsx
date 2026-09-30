@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect } from "react";
 import type { DocumentAnalysis } from "@/lib/ai-types";
 import ModalShell from "../modals/modal-shell";
 
@@ -11,17 +12,35 @@ const CONFIDENCE_LABEL: Record<DocumentAnalysis["confidence"], string> = {
 
 /**
  * 单份资料的完整 AI 分析结果（P1-22）：考点证据、题型规律、学习动作与警告。
- * 之前这些内容只在服务端保存，界面上只能看到一句摘要。
+ * F6：highlight（来自 Tutor citation 深链）命中时高亮并滚动到对应考点块。
  */
 export default function AnalysisDetail({
   title,
   analysis,
+  highlight,
   onClose,
 }: {
   title: string;
   analysis: DocumentAnalysis;
+  highlight?: { location?: string; quote?: string };
   onClose: () => void;
 }) {
+  const matchesHighlight = (point: DocumentAnalysis["keyPoints"][number]): boolean => {
+    if (!highlight) return false;
+    if (highlight.location && point.evidence.location?.trim() === highlight.location) return true;
+    if (highlight.quote && point.evidence.quote?.includes(highlight.quote.slice(0, 40)))
+      return true;
+    return false;
+  };
+  const highlighted = highlight ? analysis.keyPoints.findIndex(matchesHighlight) : -1;
+
+  useEffect(() => {
+    if (highlighted < 0) return;
+    document
+      .getElementById(`analysis-point-${highlighted}`)
+      ?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [highlighted]);
+
   return (
     <ModalShell className="analysis-detail" labelledBy="analysis-detail-title" onClose={onClose}>
       <p className="eyebrow">完整分析结果</p>
@@ -41,8 +60,12 @@ export default function AnalysisDetail({
         <h3>考点与来源（{analysis.keyPoints.length}）</h3>
         {analysis.keyPoints.length ? (
           <ul className="detail-list">
-            {analysis.keyPoints.map((point) => (
-              <li key={point.id}>
+            {analysis.keyPoints.map((point, index) => (
+              <li
+                key={point.id}
+                id={`analysis-point-${index}`}
+                className={index === highlighted ? "detail-highlighted" : undefined}
+              >
                 <div className="detail-list-head">
                   <b>{point.title}</b>
                   <span>

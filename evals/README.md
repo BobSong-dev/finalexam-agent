@@ -9,7 +9,13 @@
 ```bash
 npm run eval:ai                        # mock/contract 模式（默认；零网络，CI 可用）
 FINALE_EVAL_LIVE=1 npm run eval:ai     # live 模式（真实模型，需 OPENAI_API_KEY）
+FINALE_EVAL_LIVE=1 npm run eval:ai:baseline   # live 运行并把指标写入 evals/baselines/
+npm run eval:ai:compare [--baseline f]        # 新运行一次并与最新（或指定）baseline 对比
 ```
+
+baseline 文件只含结构化指标（timestamp / model / promptVersions / 各能力
+通过率 / usage），不含 API key、workspace 数据或任何 prompt 输入；mock
+模式会拒绝写 baseline（避免虚假基线）。
 
 - **mock（默认）**：用 fixture 里的固定模型输出打桩 fetch，跑真实流水线
   （prompt 组装 → 严格 JSON schema → deterministic 校验 → 折算）。失败

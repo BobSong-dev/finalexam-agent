@@ -45,13 +45,31 @@ type EditableWorkspaceProfile = Pick<
   WorkspaceState["profile"],
   "displayName" | "email" | "school" | "examGoal" | "timezone" | "studyDayStart"
 >;
-type WorkspaceProfilePatch = Partial<EditableWorkspaceProfile>;
+type WorkspaceProfilePatch = Partial<EditableWorkspaceProfile> & {
+  /** F6：主动学习通知偏好（三个布尔，默认全关）。 */
+  learningNotifications?: WorkspaceState["profile"]["learningNotifications"];
+};
 
 interface PreparedProfileUpdate {
   profile: WorkspaceState["profile"];
   changed: boolean;
   verificationBoundaryChanged: boolean;
   scheduleChanged: boolean;
+}
+
+/** 布尔三元组校验：多余键/类型错误一律拒绝（不静默修复）。 */
+function normalizeNotificationPrefs(
+  input: WorkspaceProfilePatch["learningNotifications"],
+  current: WorkspaceState["profile"]["learningNotifications"],
+): WorkspaceState["profile"]["learningNotifications"] {
+  if (input === undefined) return current;
+  if (!input || typeof input !== "object" || Array.isArray(input))
+    throw new WorkspaceStoreError("通知偏好格式无效。", 400);
+  for (const key of ["dailyDigest", "weeklyDigest", "riskAlerts"] as const) {
+    if (typeof input[key] !== "boolean")
+      throw new WorkspaceStoreError(`通知偏好 ${key} 必须是布尔值。`, 400);
+  }
+  return { ...input };
 }
 
 function prepareProfileUpdate(
@@ -73,6 +91,10 @@ function prepareProfileUpdate(
     typeof input.studyDayStart === "string" && input.studyDayStart.trim()
       ? input.studyDayStart.trim()
       : state.profile.studyDayStart;
+  const learningNotifications = normalizeNotificationPrefs(
+    input.learningNotifications,
+    state.profile.learningNotifications,
+  );
   if (
     displayName.length > 80 ||
     email.length > 160 ||
@@ -100,11 +122,14 @@ function prepareProfileUpdate(
     examGoal,
     timezone,
     studyDayStart,
+    ...(learningNotifications ? { learningNotifications } : {}),
     // A manually edited email or school must never retain a previous
     // verification grant. The next OTP verification re-establishes the
     // school boundary from the configured domain mapping.
     verified: verificationBoundaryChanged ? false : state.profile.verified,
   };
+  const notificationsChanged =
+    JSON.stringify(learningNotifications) !== JSON.stringify(state.profile.learningNotifications);
   return {
     profile,
     changed:
@@ -114,7 +139,8 @@ function prepareProfileUpdate(
       examGoal !== state.profile.examGoal ||
       timezone !== state.profile.timezone ||
       studyDayStart !== state.profile.studyDayStart ||
-      profile.verified !== state.profile.verified,
+      profile.verified !== state.profile.verified ||
+      notificationsChanged,
     verificationBoundaryChanged,
     scheduleChanged,
   };
@@ -207,14 +233,15 @@ export async function updateWorkspacePatch(
   const availability = availabilityProvided
     ? normalizeAvailabilityInput(input.availability)
     : undefined;
-  const profileProvided = [
-    input.displayName,
-    input.email,
-    input.school,
-    input.examGoal,
-    input.timezone,
-    input.studyDayStart,
-  ].some((value) => typeof value === "string");
+  const profileProvided =
+    [
+      input.displayName,
+      input.email,
+      input.school,
+      input.examGoal,
+      input.timezone,
+      input.studyDayStart,
+    ].some((value) => typeof value === "string") || input.learningNotifications !== undefined;
 
   const state = await mutateWorkspaceConditionally((current) => {
     const profileUpdate = profileProvided ? prepareProfileUpdate(current, input) : undefined;
