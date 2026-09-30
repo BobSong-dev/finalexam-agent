@@ -20,6 +20,7 @@ import {
 import { appendAudit } from "./audit";
 import { knowledgeMasteryFor, refreshCourseMastery, refreshInsightMastery } from "./review";
 import { rebuildTasksInState } from "./scheduling";
+import { applyAiUsage } from "./usage";
 import {
   invalidateCourseSynthesis,
   purgeMaterialScopedUserOverrides,
@@ -45,12 +46,9 @@ import type { StoredMaterial, WorkspaceState } from "../workspace-types";
  * 30min stale 重入规则不变；save/fail/reuse 写回前均 assertMaterialAnalysisLease；
  * 不匹配 409；成功/失败均清 lease；reuse 不绕过租约。
  *
- * applyAiUsage 为 materials/synthesis/plan 三域共用的 state-local 记账函数，
- * 本轮临时随本文件存放并 store-internal export；workspace-store 中尚未迁出的
- * synthesis/plan 调用点暂时回 import。**Batch 8 must resolve** 最终中立归属。
- *
  * 依赖方向：materials → core / audit / review / scheduling / content-lifecycle /
- * config / ai-analysis / knowledge / types；禁止依赖 workspace-store 或其他 domain。
+ * usage / config / ai-analysis / knowledge / types；
+ * 禁止依赖 workspace-store 或其他 domain。
  */
 
 const STALE_ANALYSIS_RESERVATION_MS = 30 * 60_000;
@@ -64,16 +62,6 @@ async function assertUploadQuota(incomingBytes: number): Promise<void> {
   if (used + incomingBytes > limit) {
     throw new WorkspaceStoreError("本地资料总容量已满，请删除不需要的资料后再上传。", 507);
   }
-}
-
-export function applyAiUsage(state: WorkspaceState, usage?: AiTokenUsage): void {
-  if (!usage || (usage.inputTokens <= 0 && usage.outputTokens <= 0 && usage.requests <= 0)) return;
-  const current = state.profile.aiUsage ?? { inputTokens: 0, outputTokens: 0, requests: 0 };
-  state.profile.aiUsage = {
-    inputTokens: current.inputTokens + Math.max(0, usage.inputTokens),
-    outputTokens: current.outputTokens + Math.max(0, usage.outputTokens),
-    requests: current.requests + Math.max(0, usage.requests),
-  };
 }
 
 /**

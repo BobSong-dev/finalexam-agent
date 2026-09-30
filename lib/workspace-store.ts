@@ -20,7 +20,8 @@ import {
   workspaceToday,
 } from "./store/core";
 import { appendAudit } from "./store/audit";
-import { applyAiUsage, configuredUploadQuota, sanitizeDownloadFilename } from "./store/materials";
+import { applyAiUsage } from "./store/usage";
+import { configuredUploadQuota, sanitizeDownloadFilename } from "./store/materials";
 
 export {
   beginMaterialAnalysis,
@@ -38,7 +39,6 @@ export {
   setMaterialStatus,
   storeUploadedMaterial,
 } from "./store/materials";
-import { purgeSynthesisScopedUserOverrides, refreshCourseWeights } from "./store/content-lifecycle";
 
 export {
   answerMatches,
@@ -56,12 +56,11 @@ import {
 } from "./store/scheduling";
 
 export { isValidClockTime, clockTimeToMinutes } from "./store/scheduling";
-import {
-  knowledgeMasteryFor,
-  recentMissedTopics,
-  refreshCourseMastery,
-  refreshInsightMastery,
-} from "./store/review";
+
+export { createCourseSynthesisSourceSnapshot, saveCourseSynthesis } from "./store/synthesis";
+export type { CourseSynthesisSourceSnapshot } from "./store/synthesis";
+
+import { recentMissedTopics } from "./store/review";
 
 export {
   UPLOAD_ORPHAN_GRACE_MS,
@@ -91,14 +90,7 @@ import type {
 } from "./ai-types";
 import { normalizeKnowledgeKey } from "./knowledge";
 import { migrateWorkspaceRaw } from "./workspace-migrations";
-import type {
-  Availability,
-  Course,
-  Insight,
-  KnowledgeMasteryRecord,
-  Question,
-  StudyTask,
-} from "./types";
+import type { Availability, Course, KnowledgeMasteryRecord, Question, StudyTask } from "./types";
 import {
   WORKSPACE_SCHEMA_VERSION,
   type CourseInput,
@@ -110,19 +102,6 @@ import {
 } from "./workspace-types";
 
 const COURSE_COLORS = ["#6d5dfc", "#10a98b", "#ed8b4a", "#3278c7", "#b863c8", "#d55d78"];
-
-/**
- * Immutable evidence set used to guard an expensive course synthesis write.
- * The request captures it before calling an AI provider; saving the result
- * succeeds only when the same analyzed materials still back the course.
- */
-export interface CourseSynthesisSourceSnapshot {
-  sources: ReadonlyArray<{
-    materialId: string;
-    updatedAt: string;
-    analysisHash: string;
-  }>;
-}
 
 export function isValidTimeZone(value: string): boolean {
   if (typeof value !== "string" || !value.trim() || value.length > 64) return false;
@@ -466,17 +445,6 @@ export function toPublicWorkspace(workspace: WorkspaceState): PublicWorkspaceSta
       ]),
     ),
   };
-}
-
-/**
- * Capture the exact analyzed inputs for a course-level AI request. This is
- * intentionally server-only metadata and must never be returned to clients.
- */
-export function createCourseSynthesisSourceSnapshot(
-  workspace: WorkspaceState,
-  courseId: string,
-): CourseSynthesisSourceSnapshot {
-  return { sources: courseSynthesisSourceEntries(workspace, courseId) };
 }
 
 // Batch 1：appendAudit / saveOtpChallenge / consumeOtpChallenge 已迁至
@@ -848,123 +816,6 @@ export async function deleteCourse(id: string): Promise<WorkspaceState> {
     ),
   );
   return workspace;
-}
-
-/** Sanitize a user-supplied filename for the Content-Disposition header. */
-
-export async function saveCourseSynthesis(
-  courseId: string,
-  synthesis: CourseSynthesis,
-  sourceSnapshot: CourseSynthesisSourceSnapshot,
-  usage?: AiTokenUsage,
-): Promise<WorkspaceState> {
-  return mutateWorkspace((state) => {
-    const course = state.courses.find((item) => item.id === courseId);
-    if (!course) throw new WorkspaceStoreError("未找到课程。", 404);
-    if (!courseSynthesisSnapshotMatches(state, courseId, sourceSnapshot)) {
-      throw new WorkspaceStoreError("资料在课程综合期间发生变化，请重新生成。", 409);
-    }
-    state.courseSyntheses[courseId] = synthesis;
-    state.insights = state.insights.filter((item) => item.courseId !== courseId);
-    state.questions = state.questions.filter(
-      (item) => !item.id.startsWith(`synthesis-${courseId}-`),
-    );
-    // 重新综合按位置型 id 重建综合考点/题目空间（本路径不经过 invalidateCourseSynthesis）：
-    // 旧综合内容上的忽略与答案修正必须随旧内容一并清除，不得绑定同下标的新内容。
-    purgeSynthesisScopedUserOverrides(state, courseId);
-    const analyzedCount = Math.max(
-      1,
-      state.materials.filter(
-        (item) => item.courseId === courseId && Boolean(state.documentAnalyses[item.id]),
-      ).length,
-    );
-    const pointTitles = new Map(
-      synthesis.highFrequencyPoints.map((point) => [point.id, point.title]),
-    );
-    state.insights.push(
-      ...synthesis.highFrequencyPoints.map((point, index): Insight => ({
-        id: `synthesis-${courseId}-point-${index}`,
-        courseId,
-        title: point.title,
-        frequency: Math.max(
-          1,
-          Math.min(analyzedCount, point.frequency, point.sources.length || analyzedCount),
-        ),
-        importance: Math.max(
-          1,
-          Math.min(5, Math.round(point.frequency >= analyzedCount ? 5 : point.frequency + 1)),
-        ),
-        // AI 的 priority 只影响排序，不写入掌握度；掌握度来自练习记录。
-        mastery: knowledgeMasteryFor(state, courseId, point.title),
-        trend: point.trend === "已掌握" ? "需巩固" : point.trend,
-        sources: point.sources,
-        summary: point.summary,
-      })),
-    );
-    state.questions.push(
-      ...synthesis.generatedQuestions.map((question, index): Question => {
-        const knowledge =
-          (question.knowledgeId && pointTitles.get(question.knowledgeId)) || question.knowledge;
-        return {
-          id: `synthesis-${courseId}-question-${index}`,
-          courseId,
-          type: question.type,
-          prompt: question.prompt,
-          choices: question.choices.length ? question.choices : undefined,
-          answer: question.answer,
-          explanation: question.explanation,
-          source: question.sourceLocation || "课程综合",
-          knowledge,
-          knowledgeKey: normalizeKnowledgeKey(knowledge),
-          difficulty: question.difficulty,
-          pitfalls: question.pitfalls,
-        };
-      }),
-    );
-    applyAiUsage(state, usage);
-    refreshInsightMastery(state, courseId);
-    refreshCourseWeights(state, courseId);
-    refreshCourseMastery(state, courseId);
-    rebuildTasksInState(state);
-    return clone(state);
-  });
-}
-
-function courseSynthesisSourceEntries(
-  state: WorkspaceState,
-  courseId: string,
-): Array<{ materialId: string; updatedAt: string; analysisHash: string }> {
-  return state.materials
-    .filter(
-      (material) => material.courseId === courseId && Boolean(state.documentAnalyses[material.id]),
-    )
-    .map((material) => ({
-      materialId: material.id,
-      updatedAt: material.updatedAt,
-      analysisHash: createHash("sha256")
-        .update(JSON.stringify(state.documentAnalyses[material.id]))
-        .digest("hex"),
-    }))
-    .sort((left, right) => left.materialId.localeCompare(right.materialId));
-}
-
-function courseSynthesisSnapshotMatches(
-  state: WorkspaceState,
-  courseId: string,
-  snapshot: CourseSynthesisSourceSnapshot,
-): boolean {
-  if (!snapshot || !Array.isArray(snapshot.sources)) return false;
-  const current = courseSynthesisSourceEntries(state, courseId);
-  if (current.length !== snapshot.sources.length) return false;
-  return current.every((entry, index) => {
-    const expected = snapshot.sources[index];
-    return (
-      expected &&
-      entry.materialId === expected.materialId &&
-      entry.updatedAt === expected.updatedAt &&
-      entry.analysisHash === expected.analysisHash
-    );
-  });
 }
 
 function createPlanGenerationContext(state: WorkspaceState): PlanGenerationContext {
