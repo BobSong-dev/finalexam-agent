@@ -5,6 +5,12 @@ import type { AssessmentAttempt, PracticeReveal, PublicQuestion } from "@/lib/wo
 import QuestionItem from "../components/question-item";
 import { initials } from "../ui-helpers";
 
+const ACTION_TYPE_LABEL: Record<string, string> = {
+  REVIEW_KNOWLEDGE: "继续复习",
+  RETRY_PRACTICE: "重新练习",
+  READ_MATERIAL: "回读资料",
+};
+
 type PracticeViewProps = {
   selectedCourse: Course;
   courseList: Course[];
@@ -35,6 +41,11 @@ type PracticeViewProps = {
     weaknesses: Array<{ knowledgeKey: string; reason: string }>;
     nextActions: string[];
   } | null;
+  /** F2 · P3：自适应行动建议（确定性候选 + AI 排序；失败缺省）。 */
+  actions?: {
+    actions: Array<{ type: string; knowledgeKey: string; reason: string }>;
+    summary: string;
+  } | null;
   onSelectCourse: (id: string) => void;
   onStart: (knowledge?: string) => void;
   onChange: (id: string, value: string) => void;
@@ -64,6 +75,7 @@ export default function PracticeView(props: PracticeViewProps) {
     revealed,
     aiFeedback,
     diagnosis,
+    actions,
     onSelectCourse,
     onStart,
     onChange,
@@ -285,6 +297,30 @@ export default function PracticeView(props: PracticeViewProps) {
                     </ul>
                   </div>
                 ) : null}
+              </div>
+            )}
+            {submitted && actions && actions.actions.length > 0 && (
+              <div className="practice-actions-card">
+                <p className="practice-diagnosis-heading">⚡ 下一步学习建议</p>
+                <p className="practice-diagnosis-summary">{actions.summary}</p>
+                <ul className="practice-actions-list">
+                  {actions.actions.map((action) => (
+                    <li key={`${action.type}:${action.knowledgeKey}`}>
+                      <b>{ACTION_TYPE_LABEL[action.type] ?? action.type}</b>
+                      <em>{action.knowledgeKey}</em>
+                      <span>{action.reason}</span>
+                      {action.type === "RETRY_PRACTICE" && (
+                        <button
+                          type="button"
+                          className="practice-action-go"
+                          onClick={() => onStart(action.knowledgeKey)}
+                        >
+                          去练习 →
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
           </section>

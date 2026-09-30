@@ -151,6 +151,7 @@ export default function ViewRouter(props: ViewRouterProps) {
         revealed={practice.reveal}
         aiFeedback={practice.aiFeedback}
         diagnosis={practice.diagnosis}
+        actions={practice.actions}
         onSelectCourse={props.onSelectCourse}
         onStart={(knowledge) => {
           props.setPracticeKnowledge(knowledge ?? "");

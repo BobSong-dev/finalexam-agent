@@ -4785,3 +4785,64 @@ textarea:focus-visible {
   font-style: normal;
   font-weight: 600;
 }
+
+/* ── F2 · P3：下一步学习建议卡 ───────────────────────────────────── */
+.practice-actions-card {
+  margin-top: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.practice-actions-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.practice-actions-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.practice-actions-list b {
+  font-weight: 600;
+  color: var(--text);
+  flex: 0 0 auto;
+}
+
+.practice-actions-list em {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--text);
+  flex: 0 0 auto;
+}
+
+.practice-actions-list span {
+  color: var(--text-muted);
+  flex: 1 1 240px;
+}
+
+.practice-action-go {
+  flex: 0 0 auto;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  padding: 2px 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  color: inherit;
+}

@@ -41,6 +41,11 @@ export function usePractice(
     weaknesses: Array<{ knowledgeKey: string; reason: string }>;
     nextActions: string[];
   } | null>(null);
+  /** F2 · P3：自适应行动建议（确定性候选 + AI 排序；不持久化）。 */
+  const [actions, setActions] = useState<{
+    actions: Array<{ type: string; knowledgeKey: string; reason: string }>;
+    summary: string;
+  } | null>(null);
 
   const reset = useCallback(() => {
     setAnswers({});
@@ -50,6 +55,7 @@ export function usePractice(
     setReveal([]);
     setAiFeedback({});
     setDiagnosis(null);
+    setActions(null);
   }, []);
 
   const clearSession = useCallback(() => {
@@ -128,12 +134,17 @@ export function usePractice(
           weaknesses: Array<{ knowledgeKey: string; reason: string }>;
           nextActions: string[];
         };
+        actions?: {
+          actions: Array<{ type: string; knowledgeKey: string; reason: string }>;
+          summary: string;
+        };
       };
       if (!payload.workspace) throw new Error("练习结果响应不完整，请重试。 ");
       onWorkspace(payload.workspace);
       setReveal(payload.revealed ?? []);
       setAiFeedback(payload.aiFeedback ?? {});
       setDiagnosis(payload.diagnosis ?? null);
+      setActions(payload.actions ?? null);
       setSubmitted(true);
       const graded = payload.graded ?? payload.total ?? 0;
       const pending = (payload.total ?? 0) - graded;
@@ -172,6 +183,7 @@ export function usePractice(
     reveal,
     aiFeedback,
     diagnosis,
+    actions,
     start,
     submit,
     reset,

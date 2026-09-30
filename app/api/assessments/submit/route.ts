@@ -39,6 +39,8 @@ export const POST = withRoute(
       masteryBefore,
       enriched.aiFeedback,
     );
+    // F2 · P3：诊断后生成自适应行动建议（确定性候选 + AI 排序；失败缺省）。
+    const actions = await buildActions(request, submission.courseId, result);
     return NextResponse.json(
       {
         accepted: true,
@@ -52,6 +54,7 @@ export const POST = withRoute(
         aiGradedCount: enriched.aiGradedCount,
         aiFeedback: enriched.aiFeedback,
         diagnosis,
+        actions,
         notice:
           result.graded < result.total
             ? "已根据可判分题目更新掌握度；未自评且 AI 未判的简答题不计分。"
@@ -275,5 +278,68 @@ async function buildDiagnosis(
     );
   } catch {
     return undefined; // 诊断永不影响已成功的提交
+  }
+}
+
+/** F2 · P3：从提交结果组装行动建议输入并调用 AI（失败缺省，不阻塞）。 */
+async function buildActions(
+  request: Request,
+  courseId: string,
+  result: {
+    workspace: {
+      knowledgeMastery: Record<string, Record<string, { mastery: number; due?: string }>>;
+      assessmentAttempts: Array<{ items: Array<{ knowledgeKey: string; grade: string }> }>;
+    };
+    correct: number;
+    total: number;
+  },
+): Promise<unknown> {
+  try {
+    const attempt = result.workspace.assessmentAttempts[0];
+    if (!attempt) return undefined;
+    // 从本次 attempt 的 items 聚合逐知识点结果（只看本次，不掺历史）。
+    const stats = new Map<string, { wrong: number; partial: number }>();
+    for (const item of attempt.items) {
+      const entry = stats.get(item.knowledgeKey) ?? { wrong: 0, partial: 0 };
+      if (item.grade === "wrong") entry.wrong += 1;
+      if (item.grade === "partial") entry.partial += 1;
+      stats.set(item.knowledgeKey, entry);
+    }
+    const bucket = result.workspace.knowledgeMastery[courseId] ?? {};
+    const weakTopics = [...stats.entries()]
+      .filter(([, counts]) => counts.wrong > 0 || counts.partial > 0)
+      .map(([knowledgeKey, counts]) => ({
+        knowledgeKey,
+        mastery: bucket[knowledgeKey]?.mastery ?? 0,
+        wrongCount: counts.wrong,
+        partialCount: counts.partial,
+      }));
+    if (!weakTopics.length) {
+      // 没有薄弱考点：返回确定性空建议（零模型调用）。
+      const { emptyActionResult } = await import("@/lib/agent/practice-action");
+      return emptyActionResult();
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const dueTopics = Object.values(bucket)
+      .filter((record) => record.due && record.due <= today && (record.mastery ?? 0) >= 0)
+      .map((record) => (record as { key?: string }).key ?? "")
+      .filter(Boolean);
+    const { buildCandidateActions, generatePracticeActions } =
+      await import("@/lib/agent/practice-action");
+    const candidates = buildCandidateActions(weakTopics, dueTopics);
+    return await generatePracticeActions(
+      {
+        requestKey: request.headers.get("x-openai-api-key"),
+        requestBaseUrl: request.headers.get("x-openai-base-url"),
+      },
+      {
+        practiceSummary: `本次练习 ${result.total} 题，答对 ${result.correct} 题。`,
+        weakTopics,
+        dueTopics,
+        candidates,
+      },
+    );
+  } catch {
+    return undefined; // 建议永不影响已成功的提交
   }
 }
