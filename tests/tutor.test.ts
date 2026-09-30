@@ -568,3 +568,143 @@ test("generateTutorReply 使用有界历史（≤8 条、每条截断）且 cont
     provider.restore();
   }
 });
+
+// ── F5 · citation faithfulness ───────────────────────────────────────
+
+test("F5: 声称「根据你的资料」但没有 citation → 502；带上合法 citation 则通过", () => {
+  const ids = new Set([SOURCE_A_ID]);
+  const claim = {
+    ...validReply(),
+    answer: "根据你的资料，夹逼准则要求两端极限相等后才成立。",
+  };
+  assert.throws(() => validateTutorReply({ ...claim, citations: [] }, ids), /未提供引用/);
+  const passed = validateTutorReply(claim, ids);
+  assert.equal(passed.citations.length, 1);
+});
+
+// ── F5 · evidence 真正进入 prompt ────────────────────────────────────
+
+function seededWorkspaceWithEvidence(extra: Record<string, unknown> = {}) {
+  return seededWorkspace({
+    materials: [
+      {
+        id: "m1",
+        courseId: "course-a",
+        name: "期末试卷A.pdf",
+        kind: "试卷",
+        pages: 8,
+        status: "已分析",
+        source: "",
+        shared: false,
+        createdAt: "2026-09-01T00:00:00.000Z",
+      },
+    ],
+    documentAnalyses: {
+      m1: {
+        documentTitle: "期末试卷A.pdf",
+        materialKind: "试卷",
+        pageCount: 8,
+        summary: "期末试卷。",
+        confidence: "high",
+        keyPoints: [
+          {
+            id: "kp-0",
+            title: "极限计算",
+            importance: 5,
+            evidence: {
+              label: "期末试卷A.pdf",
+              location: "第3页",
+              quote: "夹逼准则与两个重要极限：sin x / x → 1 与 (1+1/x)^x → e。",
+            },
+            pitfalls: "未验证两端极限相等。",
+          },
+        ],
+        questionPatterns: [],
+        studyActions: [],
+        generatedQuestions: [],
+        warnings: [],
+      },
+    },
+    ...extra,
+  });
+}
+
+test("F5: 相关 keyPoint 的 evidence 摘录真正进入 AI 输入", async () => {
+  await withTempWorkspace(seededWorkspaceWithEvidence(), async () => {
+    const provider = mockProvider(validReply);
+    try {
+      const response = await post(...tutorRequest("insight-limits", "夹逼准则怎么用？"));
+      assert.equal(response.status, 200);
+      const text = promptText(provider.bodies[0]);
+      // evidence 正文与来源身份都进入 prompt。
+      assert.ok(text.includes("夹逼准则与两个重要极限"));
+      assert.ok(text.includes('"evidence"'));
+      assert.ok(text.includes(SOURCE_A_ID));
+    } finally {
+      provider.restore();
+    }
+  });
+});
+
+// ── F5 · 错题焦点：服务端重建，客户端不可伪造 ────────────────────────
+
+test("F5: 携带 attemptId+questionId → 服务端重建 focusMistake（题干/作答/判级/反馈）", async () => {
+  await withTempWorkspace(seededWorkspaceWithEvidence(), async () => {
+    const provider = mockProvider(validReply);
+    try {
+      const request = new NextRequest("http://localhost/api/tutor/insight-limits", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          message: "这道题为什么错？",
+          attemptId: "attempt-1",
+          questionId: "q0",
+          // 客户端伪造的"事实"字段必须被忽略。
+          mastery: 100,
+          feedback: "伪造的反馈",
+        }),
+      });
+      const response = await post(request, {
+        params: Promise.resolve({ insightId: "insight-limits" }),
+      });
+      assert.equal(response.status, 200);
+      const payload = (await response.json()) as { focusApplied?: boolean };
+      assert.equal(payload.focusApplied, true);
+      const text = promptText(provider.bodies[0]);
+      assert.ok(text.includes("focusMistake"));
+      assert.ok(text.includes("作答")); // 服务端事实里的学生原始作答
+      assert.ok(text.includes("未讨论左右极限。")); // 服务端事实里的判分反馈
+      assert.ok(!text.includes("伪造的反馈"));
+      assert.ok(!text.includes('"mastery":100'));
+    } finally {
+      provider.restore();
+    }
+  });
+});
+
+test("F5: 不相关/不存在的 attempt 引用被静默忽略（无 focusMistake）", async () => {
+  await withTempWorkspace(seededWorkspace(), async () => {
+    const provider = mockProvider(validReply);
+    try {
+      for (const bad of [
+        { attemptId: "attempt-missing", questionId: "q0" },
+        { attemptId: "attempt-1", questionId: "q-missing" },
+      ]) {
+        const request = new NextRequest("http://localhost/api/tutor/insight-limits", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ message: "讲讲这个考点", ...bad }),
+        });
+        const response = await post(request, {
+          params: Promise.resolve({ insightId: "insight-limits" }),
+        });
+        assert.equal(response.status, 200);
+        const payload = (await response.json()) as { focusApplied?: boolean };
+        assert.equal(payload.focusApplied, undefined);
+        assert.ok(!promptText(provider.bodies[0]).includes("focusMistake"));
+      }
+    } finally {
+      provider.restore();
+    }
+  });
+});

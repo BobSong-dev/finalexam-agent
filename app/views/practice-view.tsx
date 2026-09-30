@@ -1,8 +1,11 @@
 "use client";
 
+import { useState } from "react";
 import type { Course, Insight, KnowledgeMasteryRecord, PracticeGrade } from "@/lib/types";
 import type { AssessmentAttempt, PracticeReveal, PublicQuestion } from "@/lib/workspace-types";
+import { knowledgeKeysRelated, normalizeKnowledgeKey } from "@/lib/knowledge";
 import QuestionItem from "../components/question-item";
+import TutorPanel from "../components/tutor-panel";
 import { initials } from "../ui-helpers";
 
 const ACTION_TYPE_LABEL: Record<string, string> = {
@@ -203,22 +206,32 @@ export default function PracticeView(props: PracticeViewProps) {
             </div>
 
             {questions.map((question, index) => (
-              <QuestionItem
-                key={question.id}
-                index={index}
-                question={question}
-                answer={answers[question.id] ?? ""}
-                grade={grades[question.id]}
-                reveal={revealById.get(question.id)}
-                submitted={submitted}
-                aiFeedback={aiFeedback?.[question.id]}
-                gradingSource={
-                  grades[question.id] ? "self" : aiFeedback?.[question.id] ? "ai" : "rule"
-                }
-                onChange={onChange}
-                onGradeChange={onGradeChange}
-                onCorrectAnswer={onCorrectAnswer}
-              />
+              <div key={question.id} className="practice-question-block">
+                <QuestionItem
+                  index={index}
+                  question={question}
+                  answer={answers[question.id] ?? ""}
+                  grade={grades[question.id]}
+                  reveal={revealById.get(question.id)}
+                  submitted={submitted}
+                  aiFeedback={aiFeedback?.[question.id]}
+                  gradingSource={
+                    grades[question.id] ? "self" : aiFeedback?.[question.id] ? "ai" : "rule"
+                  }
+                  onChange={onChange}
+                  onGradeChange={onGradeChange}
+                  onCorrectAnswer={onCorrectAnswer}
+                />
+                {submitted && revealById.get(question.id)?.grade !== "correct" && (
+                  <WrongAnswerTutor
+                    question={question}
+                    insights={insights}
+                    attemptId={
+                      attempts.find((attempt) => attempt.courseId === selectedCourse.id)?.id
+                    }
+                  />
+                )}
+              </div>
             ))}
 
             <div className="practice-submit-row">
@@ -383,5 +396,48 @@ function PracticeSidebar({
         </div>
       )}
     </aside>
+  );
+}
+
+/**
+ * F5：错题「问 Tutor」入口。insight 解析只是导航（与练习/风险引擎同一套
+ * knowledgeKeysRelated 匹配器）；错题上下文（题干/作答/判级/判分反馈）由
+ * 服务端根据 attemptId+questionId 从事实数据重建——客户端提交的任何
+ * "事实"都不被采信。没有匹配考点时诚实降级为提示。
+ */
+function WrongAnswerTutor({
+  question,
+  insights,
+  attemptId,
+}: {
+  question: PublicQuestion;
+  insights: Insight[];
+  attemptId?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const questionKey = normalizeKnowledgeKey(question.knowledgeKey ?? question.knowledge ?? "");
+  const insight = insights.find((item) =>
+    knowledgeKeysRelated(questionKey, normalizeKnowledgeKey(item.title)),
+  );
+  if (!insight) {
+    return <p className="wrong-tutor-hint">该题知识点尚未识别为考点，暂不能问 Tutor。</p>;
+  }
+  return (
+    <div className="wrong-tutor">
+      <button
+        className="text-button tutor-trigger"
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        ✦ {open ? "收起 Tutor" : "问 Tutor：这道题为什么错？"}
+      </button>
+      {open && (
+        <TutorPanel
+          insight={insight}
+          focus={attemptId ? { attemptId, questionId: question.id } : undefined}
+        />
+      )}
+    </div>
   );
 }

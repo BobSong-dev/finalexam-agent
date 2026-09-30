@@ -217,9 +217,10 @@ test("输出不含 workspace 敏感字段：无 email/answers/auditLog/objectKey
   ]) {
     assert.ok(!serialized.includes(banned), `tutor context 不应泄漏 ${banned}`);
   }
-  // 顶层键封闭：只有约定的七块（+budget），没有 workspace 字段混入。
+  // 顶层键封闭：只有约定的块（+budget/evidence），没有 workspace 字段混入。
   assert.deepEqual(Object.keys(context).sort(), [
     "budget",
+    "evidence",
     "insight",
     "learningProfile",
     "masteryHistory",

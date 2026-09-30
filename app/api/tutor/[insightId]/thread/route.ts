@@ -8,9 +8,11 @@ import { buildTutorContext } from "@/lib/learning/tutor-context";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+const PREVIEW_MAX = 80;
+
 /**
- * F4 · Tutor 会话线程读取：bounded 历史 + 当前 source 标签映射
- * （旧消息里失效的 citation id 由 UI 渲染为「来源已更新」）。
+ * F4 · Tutor 会话线程读取：bounded 历史 + 当前 source 标签与 evidence 预览
+ * 映射（旧消息里失效的 citation id 由 UI 渲染为「来源已更新」）。
  */
 export const GET = withRoute<RouteContext<"/api/tutor/[insightId]/thread">>(
   {
@@ -23,6 +25,9 @@ export const GET = withRoute<RouteContext<"/api/tutor/[insightId]/thread">>(
     const thread = await getTutorThread(insightId);
     const state = await getWorkspace();
     const tutorContext = buildTutorContext(state, insightId, workspaceToday(state));
+    const evidenceBySource = new Map(
+      (tutorContext?.evidence ?? []).map((chunk) => [chunk.sourceId, chunk]),
+    );
     return NextResponse.json(
       {
         thread: thread
@@ -33,7 +38,13 @@ export const GET = withRoute<RouteContext<"/api/tutor/[insightId]/thread">>(
               messages: thread.messages,
             }
           : null,
-        sources: tutorContext?.sources ?? [],
+        sources: (tutorContext?.sources ?? []).map((source) => {
+          const chunk = evidenceBySource.get(source.sourceId);
+          return {
+            ...source,
+            ...(chunk ? { preview: `${chunk.text.slice(0, PREVIEW_MAX)}…` } : {}),
+          };
+        }),
       },
       { headers: { "Cache-Control": "no-store" } },
     );

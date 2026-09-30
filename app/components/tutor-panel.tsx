@@ -6,10 +6,11 @@ import type { Insight } from "@/lib/types";
 /**
  * F4 · Tutor 对话面板（每个考点内联展开，自包含拉取）。
  *
- * 服务端契约：POST /api/tutor/[insightId] 只发 { message }；mastery /
- * 风险 / 画像 / 来源全部由服务端从事实数据组装。AI 未配置（401）降级为
- * 「Tutor 暂不可用」，不影响任何其他功能。citation 只渲染服务端
- * validated 的 sourceId → 资料名 · 页码标签。
+ * 服务端契约：POST /api/tutor/[insightId] 只发 { message } 与可选的
+ * { attemptId, questionId } 引用；mastery / 风险 / 画像 / 来源 / 错题反馈
+ * 全部由服务端从事实数据组装。AI 未配置（401）降级为「Tutor 暂不可用」，
+ * 不影响任何其他功能。citation 只渲染服务端 validated 的 sourceId →
+ * 资料名 · 页码标签 + evidence 片段预览（F5）。
  */
 
 interface TutorPanelMessage {
@@ -21,6 +22,14 @@ interface TutorPanelMessage {
 interface TutorSourceDto {
   sourceId: string;
   label: string;
+  /** evidence 片段预览（≤80 字 + 省略号；label-only 来源缺省）。 */
+  preview?: string;
+}
+
+/** 错题焦点引用：练习页入口传入；服务端据此重建权威上下文。 */
+export interface TutorFocus {
+  attemptId: string;
+  questionId: string;
 }
 
 const QUICK_ACTIONS = [
@@ -29,7 +38,7 @@ const QUICK_ACTIONS = [
   "给我一个提示，先不公布答案",
 ];
 
-export default function TutorPanel({ insight }: { insight: Insight }) {
+export default function TutorPanel({ insight, focus }: { insight: Insight; focus?: TutorFocus }) {
   const [messages, setMessages] = useState<TutorPanelMessage[]>([]);
   const [sources, setSources] = useState<TutorSourceDto[]>([]);
   const [status, setStatus] = useState<"loading" | "ready" | "unavailable" | "error">("loading");
@@ -38,8 +47,8 @@ export default function TutorPanel({ insight }: { insight: Insight }) {
   const [followUps, setFollowUps] = useState<string[]>([]);
   const listRef = useRef<HTMLDivElement>(null);
 
-  const labelFor = useCallback(
-    (sourceId: string) => sources.find((source) => source.sourceId === sourceId)?.label,
+  const sourceFor = useCallback(
+    (sourceId: string) => sources.find((source) => source.sourceId === sourceId),
     [sources],
   );
 
@@ -87,7 +96,10 @@ export default function TutorPanel({ insight }: { insight: Insight }) {
         const response = await fetch(`/api/tutor/${encodeURIComponent(insight.id)}`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ message }),
+          body: JSON.stringify({
+            message,
+            ...(focus ? { attemptId: focus.attemptId, questionId: focus.questionId } : {}),
+          }),
         });
         if (response.status === 401) {
           setStatus("unavailable");
@@ -131,7 +143,7 @@ export default function TutorPanel({ insight }: { insight: Insight }) {
         setSending(false);
       }
     },
-    [insight.id, sending],
+    [insight.id, focus, sending],
   );
 
   const clearConversation = useCallback(async () => {
@@ -181,9 +193,18 @@ export default function TutorPanel({ insight }: { insight: Insight }) {
                 <span>来源：</span>
                 {message.citations.map((sourceId) => (
                   <span className="tutor-citation" key={sourceId}>
-                    ⌁ {labelFor(sourceId) ?? "来源已更新"}
+                    ⌁ {sourceFor(sourceId)?.label ?? "来源已更新"}
                   </span>
                 ))}
+                {message.citations
+                  .map((sourceId) => sourceFor(sourceId)?.preview)
+                  .filter((preview): preview is string => Boolean(preview))
+                  .slice(0, 2)
+                  .map((preview) => (
+                    <small className="tutor-citation-preview" key={preview}>
+                      “{preview}”
+                    </small>
+                  ))}
               </div>
             ) : null}
           </div>

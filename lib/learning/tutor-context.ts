@@ -1,27 +1,32 @@
 import "server-only";
 
-import { createHash } from "node:crypto";
 import { computeStudyRisks } from "../agent/risk";
 import type { RiskSeverity, RiskType } from "../agent/risk";
 import { knowledgeKeysRelated, normalizeKnowledgeKey } from "../knowledge";
+import { selectTutorEvidence, tutorSourceId } from "./tutor-evidence";
+import type { TutorEvidenceChunk } from "./tutor-evidence";
 import type { PracticeGrade } from "../types";
 import type { WorkspaceState } from "../workspace-types";
+
+/** citation identity 归属 tutor-evidence 后保持原导入路径稳定。 */
+export { tutorSourceId } from "./tutor-evidence";
 
 /**
  * F3 · Phase 3：Tutor Context 基础能力（上下文组装层，不是聊天）。
  *
- * 为未来的 /api/tutor/[insightId] 准备：围绕一个考点，把分散在事实数据里的
- * 相关上下文（掌握历史、最近错误、长期画像、课程风险）组装成一个**有大小
- * 预算**的小对象。刻意不返回整个 workspace——考点讲解只需要局部证据，
+ * 围绕一个考点，把分散在事实数据里的相关上下文（evidence 摘录、掌握历史、
+ * 最近错误、长期画像、课程风险、可选的错题焦点）组装成一个**有大小预算**
+ * 的小对象。刻意不返回整个 workspace——考点讲解只需要局部证据，
  * 全量下发既浪费 token 又扩大敏感面。
  *
  * 纯函数：无 IO、无 mutation、无 AI；"今天"由调用方显式传入。
- * 大小预算：序列化后 ≤ TUTOR_CONTEXT_MAX_BYTES（2KB），超限按确定性阶梯
- * 逐级丢弃增强块（masteryHistory / recentMistakes / learningProfile /
- * riskSummary），insight 锚点块最后才截短——保证"再难也有主体"。
+ * 大小预算（F5 起 6KB）：序列化后 ≤ TUTOR_CONTEXT_MAX_BYTES，超限按确定性
+ * 阶梯裁剪。保留优先级（高 → 低）：insight 锚点 + direct evidence →
+ * recentMistakes + masteryHistory → learningProfile + riskSummary →
+ * related/synthesis evidence（最先丢弃）。insight 锚点块最后才截短。
  */
 
-export const TUTOR_CONTEXT_MAX_BYTES = 2048;
+export const TUTOR_CONTEXT_MAX_BYTES = 6144;
 
 const HISTORY_MAX = 10;
 const MISTAKES_MAX = 3;
@@ -88,10 +93,26 @@ export interface TutorRiskEntry {
   title: string;
 }
 
+/** F5：错题焦点——练习页「问 Tutor」时由服务端从 attempt/question 重建。 */
+export interface TutorFocusMistake {
+  date: string;
+  /** 题干快照（≤60 字）。 */
+  prompt: string;
+  /** 学生的原始作答（≤200 字，服务端事实，客户端不可伪造）。 */
+  answer: string;
+  grade: PracticeGrade;
+  gradingSource?: string;
+  feedback?: string;
+}
+
 export interface TutorContext {
   insight: TutorInsightBlock;
-  /** 本考点真实资料来源（≤4 条），citation 校验的唯一合法集合。 */
+  /** 本考点真实资料来源（≤6 条），citation 校验的唯一合法集合。 */
   sources: TutorSourceRef[];
+  /** 真正进入上下文的有界 evidence 摘录（deterministic selector 产出）。 */
+  evidence: TutorEvidenceChunk[];
+  /** 错题焦点（可选）：仅当服务端确认 attempt/question 与该考点相关时存在。 */
+  focusMistake?: TutorFocusMistake;
   /** 时间正序（旧 → 新）的该考点练习判定。 */
   masteryHistory: TutorMasteryHistoryEntry[];
   recentMistakes: TutorMistakeEntry[];
@@ -106,43 +127,40 @@ function daysBetween(from: string, to: string): number {
   );
 }
 
-const SOURCES_MAX = 4;
+const SOURCES_MAX = 6;
 const SOURCE_LABEL_MAX = 80;
 const PITFALLS_MAX = 160;
-
-/** source 字符串 → 稳定 citation id（同 source 永远同 id，跨请求可复现）。 */
-export function tutorSourceId(source: string): string {
-  return `src-${createHash("sha256").update(source).digest("hex").slice(0, 10)}`;
-}
-
-/** material insight id 的位置编码：material-{materialId}-point-{index}。 */
-function materialInsightEvidence(
-  state: WorkspaceState,
-  insightId: string,
-): { quote?: string; pitfalls?: string } {
-  const match = /^material-(.+)-point-(\d+)$/.exec(insightId);
-  if (!match) return {};
-  const analysis = state.documentAnalyses[match[1]];
-  const point = analysis?.keyPoints[Number(match[2])];
-  if (!point) return {};
-  return {
-    ...(point.evidence.quote?.trim() ? { quote: point.evidence.quote.trim() } : {}),
-    ...(point.pitfalls?.trim() ? { pitfalls: point.pitfalls.trim() } : {}),
-  };
-}
+const FOCUS_ANSWER_MAX = 200;
 
 function bytesOf(value: unknown): number {
   return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
 }
 
+/** 可选的错题焦点引用（练习页入口）：服务端据此从事实数据重建上下文。 */
+export interface TutorFocusReference {
+  attemptId: string;
+  questionId: string;
+}
+
+/** material insight id 的位置编码：material-{materialId}-point-{index} → 失分点。 */
+function materialInsightPitfalls(state: WorkspaceState, insightId: string): string | undefined {
+  const match = /^material-(.+)-point-(\d+)$/.exec(insightId);
+  if (!match) return undefined;
+  const point = state.documentAnalyses[match[1]]?.keyPoints[Number(match[2])];
+  return point?.pitfalls?.trim() ? point.pitfalls.trim().slice(0, PITFALLS_MAX) : undefined;
+}
+
 /**
  * 组装 Tutor 上下文。考点不存在（或已随课程删除）返回 undefined。
  * 与练习/风险引擎同一套知识点匹配器：规范化键 + 包含关系（knowledge.ts）。
+ * focus（可选）：练习页「问 Tutor」的错题焦点——只有当 attempt 属于同课程、
+ * 且该题 knowledgeKey 与考点相关时才进入上下文（服务端权威，客户端不可伪造）。
  */
 export function buildTutorContext(
   state: WorkspaceState,
   insightId: string,
   today: string,
+  focus?: TutorFocusReference,
 ): TutorContext | undefined {
   const insight = state.insights.find((item) => item.id === insightId);
   const course = insight ? state.courses.find((item) => item.id === insight.courseId) : undefined;
@@ -164,24 +182,63 @@ export function buildTutorContext(
     examDate: course.examDate,
     daysToExam: daysBetween(today, course.examDate),
   };
-  const evidence = materialInsightEvidence(state, insight.id);
-  if (evidence.pitfalls) insightBlock.pitfalls = evidence.pitfalls.slice(0, PITFALLS_MAX);
-  if (evidence.quote && evidence.quote.length > insightBlock.summary.length) {
-    // 结构化 evidence 摘录比 insight.summary 更完整时用作 grounding 正文。
-    insightBlock.summary = evidence.quote.slice(0, SUMMARY_MAX);
+  const pitfalls = materialInsightPitfalls(state, insight.id);
+  if (pitfalls) insightBlock.pitfalls = pitfalls;
+
+  // F5：deterministic evidence selector——原始摘录真正进入上下文。
+  const evidence = selectTutorEvidence(state, insightId);
+  const direct = evidence.find((chunk) => chunk.tier === "direct");
+  if (direct && direct.text.length > insightBlock.summary.length) {
+    insightBlock.summary = direct.text.slice(0, SUMMARY_MAX);
   }
-  const sources: TutorSourceRef[] = [
+
+  // sources = insight 自身来源 ∪ evidence 来源（citation 合法集合，按 sourceId 去重）。
+  const sourcesBy = new Map<string, TutorSourceRef>();
+  for (const source of [
     ...new Set(
       insight.sources
         .map((source) => source.trim())
         .filter((source) => source.length > 0 && source.length <= 200),
     ),
-  ]
-    .slice(0, SOURCES_MAX)
-    .map((source) => ({
+  ]) {
+    sourcesBy.set(tutorSourceId(source), {
       sourceId: tutorSourceId(source),
       label: source.slice(0, SOURCE_LABEL_MAX),
-    }));
+    });
+  }
+  for (const chunk of evidence) {
+    if (sourcesBy.has(chunk.sourceId)) continue;
+    sourcesBy.set(chunk.sourceId, {
+      sourceId: chunk.sourceId,
+      label: [chunk.materialName, chunk.location]
+        .filter(Boolean)
+        .join(" · ")
+        .slice(0, SOURCE_LABEL_MAX),
+    });
+  }
+  const sources = [...sourcesBy.values()].slice(0, SOURCES_MAX);
+
+  // 错题焦点：服务端从 attempt/question 事实重建（不相关则静默缺省）。
+  let focusMistake: TutorFocusMistake | undefined;
+  if (focus) {
+    const attempt = state.assessmentAttempts.find((item) => item.id === focus.attemptId);
+    const item = attempt?.items.find((entry) => entry.questionId === focus.questionId);
+    if (attempt && item && attempt.courseId === insight.courseId && related(item.knowledgeKey)) {
+      const date = attempt.createdAt.slice(0, 10);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        focusMistake = {
+          date,
+          prompt: item.prompt.trim().slice(0, PROMPT_SNIPPET_MAX),
+          answer: item.answer.trim().slice(0, FOCUS_ANSWER_MAX),
+          grade: item.grade,
+          ...(item.gradingSource ? { gradingSource: item.gradingSource } : {}),
+          ...(item.feedback?.trim()
+            ? { feedback: item.feedback.trim().slice(0, FEEDBACK_SNIPPET_MAX) }
+            : {}),
+        };
+      }
+    }
+  }
 
   // assessmentAttempts 最新在前；按时间正序收集匹配该考点的判定。
   const history: TutorMasteryHistoryEntry[] = [];
@@ -235,6 +292,8 @@ export function buildTutorContext(
   const context: TutorContext = {
     insight: insightBlock,
     sources,
+    evidence,
+    ...(focusMistake ? { focusMistake } : {}),
     masteryHistory,
     // 最近错误取最新 3 条（history 时间正序，mistakes 收集时已按新 → 旧入列）。
     recentMistakes: mistakes,
@@ -243,15 +302,21 @@ export function buildTutorContext(
     budget: { bytes: 0, maxBytes: TUTOR_CONTEXT_MAX_BYTES },
   };
 
-  // 确定性预算阶梯：先丢增强块，再截锚点块；sources 是 grounding 与 citation
-  // 的合法集合，尽量保留（丢到只剩 1 条也不清空，citation=[] 语义另行处理）。
+  // 确定性预算阶梯（F5）。保留优先级：insight+direct evidence > mistakes/history
+  // > profile/risk > related/synthesis evidence。丢弃顺序与保留优先级相反；
+  // sources 是 citation 合法集合，尽量保留到 evidence 全部裁掉之后。
   while (bytesOf(context) > TUTOR_CONTEXT_MAX_BYTES) {
-    if (context.recentMistakes.length) context.recentMistakes = context.recentMistakes.slice(0, -1);
-    else if (context.masteryHistory.length > 3)
-      // 时间正序数组：从头丢最旧的，保留最近的判定。
-      context.masteryHistory = context.masteryHistory.slice(3);
-    else if (context.riskSummary.length) context.riskSummary = context.riskSummary.slice(0, -1);
-    else if (context.learningProfile) {
+    if (context.evidence.some((chunk) => chunk.tier !== "direct")) {
+      // 从尾部丢次级 evidence（selector 输出 direct → related → synthesis 有序）。
+      for (let index = context.evidence.length - 1; index >= 0; index -= 1) {
+        if (context.evidence[index].tier !== "direct") {
+          context.evidence = context.evidence.filter((_, slot) => slot !== index);
+          break;
+        }
+      }
+    } else if (context.riskSummary.length) {
+      context.riskSummary = context.riskSummary.slice(0, -1);
+    } else if (context.learningProfile) {
       // 画像先瘦身再整个丢弃：narrative 保留到最后（导师最需要长期背景）。
       if (
         context.learningProfile.strengths.length ||
@@ -267,6 +332,16 @@ export function buildTutorContext(
       } else {
         context.learningProfile = null;
       }
+    } else if (context.masteryHistory.length > 3) {
+      // 时间正序数组：从头丢最旧的，保留最近的判定。
+      context.masteryHistory = context.masteryHistory.slice(3);
+    } else if (context.masteryHistory.length) {
+      context.masteryHistory = context.masteryHistory.slice(0, -1);
+    } else if (context.recentMistakes.length) {
+      context.recentMistakes = context.recentMistakes.slice(0, -1);
+    } else if (context.evidence.length) {
+      // 最后才动 direct evidence：从尾部逐条丢。
+      context.evidence = context.evidence.slice(0, -1);
     } else if (context.sources.length > 1) {
       context.sources = context.sources.slice(0, -1);
     } else if (context.insight.pitfalls) {
@@ -276,8 +351,6 @@ export function buildTutorContext(
         ...context.insight,
         summary: context.insight.summary.slice(0, 60),
       };
-    } else if (context.masteryHistory.length) {
-      context.masteryHistory = context.masteryHistory.slice(0, -1);
     } else {
       // 理论上到不了这里（各块都有硬上限）；防御性截短标题后退出。
       context.insight = { ...context.insight, title: context.insight.title.slice(0, 40) };

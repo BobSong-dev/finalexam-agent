@@ -15,6 +15,7 @@
     "format:check": "prettier --check .",
     "typecheck": "next typegen && tsc --noEmit",
     "test": "node --conditions=react-server --import tsx --test tests/*.test.ts",
+    "eval:ai": "node --conditions=react-server --import tsx scripts/run-ai-evals.ts",
     "test:http": "npm run build && node scripts/http-e2e-smoke.mjs",
     "test:e2e": "npm run build && playwright test"
   },
