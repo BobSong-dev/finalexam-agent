@@ -20,9 +20,6 @@ export interface GradingEvalCase {
   mockReply: unknown;
 }
 
-export const GRADING_EVAL_PROMPT_VERSION_NOTE =
-  "evaluateFreeTextAnswer 走 practice-grading-v1 的完整真实流水线（prompt → 严格 schema → validate → toPracticeGrade 折算）。";
-
 export const gradingEvalCases: GradingEvalCase[] = [
   {
     id: "grading-full-correct",

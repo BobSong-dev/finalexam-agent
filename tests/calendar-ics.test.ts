@@ -130,12 +130,12 @@ test("ICS：只含未来待完成任务 + 考试；CRLF；UID/DTSTAMP 稳定；T
   assert.ok(ics.includes(`UID:${taskUid("task-1")}`));
   assert.ok(!ics.includes(taskUid("task-past")));
   assert.ok(!ics.includes(taskUid("task-done")));
-  // 跨午夜的 DTEND 落到次日。
-  assert.ok(ics.includes("DTSTART;TZID=Asia/Shanghai:20261001T233000"));
-  assert.ok(ics.includes("DTEND;TZID=Asia/Shanghai:20261002T003000"));
-  // 考试事件（默认 09:00–11:00 + 前一日提醒）。
+  // F7：DTSTART/DTEND 为 UTC 形式（墙钟按 profile 时区换算，无 TZID 依赖）。
+  assert.ok(ics.includes("DTSTART:20261001T153000Z")); // 23:30 +08:00
+  assert.ok(ics.includes("DTEND:20261001T163000Z")); // 次日 00:30 +08:00
+  // 考试事件（本地 09:00–11:00 + 前一日提醒）。
   assert.ok(ics.includes(`UID:${examUid("course-a")}`));
-  assert.ok(ics.includes("DTSTART;TZID=Asia/Shanghai:20261010T090000"));
+  assert.ok(ics.includes("DTSTART:20261010T010000Z")); // 09:00 +08:00
   assert.ok(ics.includes("TRIGGER:-P1D"));
   // DTSTAMP 来自 updatedAt（稳定，不随机）。
   assert.ok(ics.includes("DTSTAMP:20260930T080000Z"));
@@ -232,4 +232,32 @@ test("迁移：v4 workspace（无新字段）→ v5，事实保留 + 备份", as
     else process.env.FINALE_DATA_DIR = previousDataDirectory;
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+// ── F7：UTC 换算 / 注入面 ────────────────────────────────────────────
+
+test("wallClockToUtcStamp：固定偏移与 DST 双侧正确", async () => {
+  const { wallClockToUtcStamp } = await import("../lib/calendar/ics");
+  // 上海无 DST：恒 +08:00。
+  assert.equal(wallClockToUtcStamp("2026-07-01", "09:00", "Asia/Shanghai"), "20260701T010000Z");
+  assert.equal(wallClockToUtcStamp("2026-01-01", "09:00", "Asia/Shanghai"), "20260101T010000Z");
+  // 纽约 DST：夏令 -04:00，冬令 -05:00。
+  assert.equal(wallClockToUtcStamp("2026-07-01", "09:00", "America/New_York"), "20260701T130000Z");
+  assert.equal(wallClockToUtcStamp("2026-01-01", "09:00", "America/New_York"), "20260101T140000Z");
+});
+
+test("注入面：畸形 task id / timezone 不产生额外 ICS 行；畸形 timezone 退 UTC", async () => {
+  const { wallClockToUtcStamp } = await import("../lib/calendar/ics");
+  const state = seeded();
+  state.tasks[0].id = "task-x\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nEND:VALARM\r\n";
+  state.profile.timezone = "Asia/Shanghai\r\nX-INJECT:1";
+  const ics = buildCalendarIcs(state as Parameters<typeof buildCalendarIcs>[0], TODAY);
+  // 恶意 id 分量被白名单收敛：UID 只有一行、没有注入的 VALARM/X-INJECT。
+  assert.ok(!ics.includes("X-INJECT"));
+  const extraAlarmCount = ics.split("BEGIN:VALARM").length - 1;
+  assert.equal(extraAlarmCount, 1); // 只有考试事件的那个合法 VALARM
+  // 畸形 timezone 安全退到 UTC（09:00 UTC）。
+  assert.ok(ics.includes("DTSTART:20261010T090000Z"));
+  // 换算函数对畸形时区不抛。
+  assert.equal(wallClockToUtcStamp("2026-10-10", "09:00", "bad tz!"), "20261010T090000Z");
 });

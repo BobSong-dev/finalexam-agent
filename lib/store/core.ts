@@ -246,9 +246,7 @@ export function normalizeWorkspaceState(value: WorkspaceState): WorkspaceState {
     assessmentAttempts: Array.isArray(candidate.assessmentAttempts)
       ? candidate.assessmentAttempts.map(normalizeAttempt)
       : [],
-    knowledgeMastery: isRecord(candidate.knowledgeMastery)
-      ? (candidate.knowledgeMastery as WorkspaceState["knowledgeMastery"])
-      : {},
+    knowledgeMastery: sanitizeKnowledgeMastery(candidate.knowledgeMastery),
     practiceSessions: Array.isArray(candidate.practiceSessions) ? candidate.practiceSessions : [],
     auditLog: Array.isArray(candidate.auditLog) ? candidate.auditLog : [],
     sharedMaterialRecords: Array.isArray(candidate.sharedMaterialRecords)
@@ -275,6 +273,67 @@ export function normalizeWorkspaceState(value: WorkspaceState): WorkspaceState {
 }
 
 // ── F6：日历 token / 提醒状态 / digest 状态的确定性兜底 ────────────────
+
+/**
+ * F7 · 根因修复：knowledgeMastery 的读取侧确定性自愈。
+ * 真实数据中出现过非数字 mastery（NaN）——它会让 EMA/SRS 永久传播 NaN
+ * （clamp 对 NaN 不生效）。修复策略（保守、可恢复）：
+ * - mastery 非数字 → 0（"未知视为偏弱"），保留 attempts/correct/SRS 事实；
+ * - attempts/correct 非法 → 收敛为非负整数；
+ * - ease/intervalDays 非法 → 丢弃字段（回到默认调度）；
+ * - due 非法日期 → 丢弃字段（回到「无到期」）。
+ * 不删除任何记录、不动 key/title。
+ */
+function sanitizeKnowledgeMastery(value: unknown): WorkspaceState["knowledgeMastery"] {
+  if (!isRecord(value)) return {};
+  const result: WorkspaceState["knowledgeMastery"] = {};
+  for (const [courseId, rawBucket] of Object.entries(value)) {
+    if (!courseId || !isRecord(rawBucket)) continue;
+    const bucket: WorkspaceState["knowledgeMastery"][string] = {};
+    for (const [key, rawRecord] of Object.entries(rawBucket)) {
+      if (!key || !isRecord(rawRecord)) continue;
+      const record = rawRecord as Record<string, unknown>;
+      const title = typeof record.title === "string" ? record.title : key;
+      const mastery =
+        typeof record.mastery === "number" && Number.isFinite(record.mastery)
+          ? clamp(Math.round(record.mastery), 0, 100)
+          : 0;
+      const attempts =
+        typeof record.attempts === "number" && Number.isFinite(record.attempts)
+          ? Math.max(0, Math.round(record.attempts))
+          : 0;
+      const correct =
+        typeof record.correct === "number" && Number.isFinite(record.correct)
+          ? Math.max(0, Math.round(record.correct))
+          : 0;
+      const ease =
+        typeof record.ease === "number" && Number.isFinite(record.ease) ? record.ease : undefined;
+      const intervalDays =
+        typeof record.intervalDays === "number" && Number.isFinite(record.intervalDays)
+          ? record.intervalDays
+          : undefined;
+      const due =
+        typeof record.due === "string" && isValidDateOnly(record.due) ? record.due : undefined;
+      const lastPracticedAt =
+        typeof record.lastPracticedAt === "string" && record.lastPracticedAt.length <= 40
+          ? record.lastPracticedAt
+          : undefined;
+      bucket[key] = {
+        key,
+        title,
+        mastery,
+        attempts,
+        correct,
+        ...(lastPracticedAt ? { lastPracticedAt } : {}),
+        ...(intervalDays !== undefined ? { intervalDays } : {}),
+        ...(ease !== undefined ? { ease } : {}),
+        ...(due ? { due } : {}),
+      };
+    }
+    if (Object.keys(bucket).length) result[courseId] = bucket;
+  }
+  return result;
+}
 
 function sanitizeCalendarToken(value: unknown): WorkspaceState["calendarToken"] {
   if (!isRecord(value)) return undefined;

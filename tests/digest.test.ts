@@ -380,3 +380,58 @@ test("cron 端点：未配置 secret → 503；错误凭据 → 401；正确凭�
     else process.env.FINALE_CRON_SECRET = previous;
   }
 });
+
+// ── F7 · PART F：digest facts 隐私契约（AI payload 最小化）────────────
+
+test("daily/weekly facts 不含邮箱/审计/token/Tutor 历史（AI 导语输入最小化）", () => {
+  const seededState = seeded({
+    tutorThreads: {
+      "insight-x": {
+        insightId: "insight-x",
+        courseId: "course-a",
+        updatedAt: "2026-09-01T00:00:00.000Z",
+        messages: [
+          { role: "user", content: "TUTOR-PRIVATE-CONTENT", createdAt: "2026-09-01T00:00:00.000Z" },
+        ],
+      },
+    },
+    calendarToken: { tokenHash: "f".repeat(64), createdAt: "2026-09-01T00:00:00.000Z" },
+  });
+  const daily = JSON.stringify(
+    buildDailyDigestFacts(seededState as Parameters<typeof buildDailyDigestFacts>[0], "2026-09-30"),
+  );
+  const weekly = JSON.stringify(
+    buildWeeklyDigestFacts(
+      seededState as Parameters<typeof buildWeeklyDigestFacts>[0],
+      "2026-09-30",
+    ),
+  );
+  for (const payload of [daily, weekly]) {
+    assert.ok(!payload.includes("student@example.edu"), "不得包含邮箱");
+    assert.ok(!payload.includes("auditLog"), "不得包含审计日志");
+    assert.ok(!payload.includes("tokenHash"), "不得包含日历 token");
+    assert.ok(!payload.includes("TUTOR-PRIVATE-CONTENT"), "不得包含 Tutor 会话");
+    assert.ok(!payload.toLowerCase().includes("apikey"), "不得包含密钥形态字段");
+  }
+});
+
+test("digest 邮件正文含「关闭学习提醒」退订入口", async () => {
+  await withTempWorkspace(
+    seeded({
+      profile: {
+        ...seeded().profile,
+        learningNotifications: { dailyDigest: true, weeklyDigest: false, riskAlerts: false },
+      },
+    }),
+    async () => {
+      const mail = mockMailProvider(true);
+      try {
+        await runLearningDigestSweep(NOW);
+        assert.ok(mail.sent[0]!.text.includes("关闭"));
+        assert.ok(mail.sent[0]!.text.includes("主动学习通知"));
+      } finally {
+        mail.restore();
+      }
+    },
+  );
+});

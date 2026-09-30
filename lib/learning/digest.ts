@@ -153,6 +153,14 @@ export function buildWeeklyDigestFacts(state: WorkspaceState, today: string): We
 
 // ── deterministic 模板（AI 不可用时的完整文案）─────────────────────────
 
+/** 退订/关闭入口：指向现有设置页；配置了公开地址时附直达链接。 */
+function unsubscribeLines(): string[] {
+  const base = process.env.FINALE_PUBLIC_BASE_URL?.trim().replace(/\/+$/, "");
+  return base
+    ? [`不想再收到学习提醒？打开 ${base} → 个人资料 → 主动学习通知 关闭。`]
+    : ["不想再收到学习提醒？打开应用 → 个人资料 → 主动学习通知 关闭。"];
+}
+
 export function dailyDigestText(facts: DailyDigestFacts): string {
   const lines: string[] = [`期末星图 · 每日学习简报（${facts.today}）`, ""];
   if (facts.tasksToday.length) {
@@ -181,7 +189,8 @@ export function dailyDigestText(facts: DailyDigestFacts): string {
       "",
       `最近一次练习：${facts.lastPractice.date} ${facts.lastPractice.courseName}，得分 ${facts.lastPractice.score}（${facts.lastPractice.correct}/${facts.lastPractice.total} 正确）。`,
     );
-  lines.push("", "—— 本邮件由本地部署的期末星图生成，可在设置中关闭。");
+  lines.push("", "—— 本邮件由本地部署的期末星图生成。");
+  lines.push(...unsubscribeLines());
   return lines.join("\n");
 }
 
@@ -210,6 +219,7 @@ export function weeklyDigestText(facts: WeeklyDigestFacts): string {
     "",
     `复习负担：已过期 ${facts.reviewOverdue} 个、3 天内到期 ${facts.reviewDueSoon} 个。`,
   );
-  lines.push("", "—— 本邮件由本地部署的期末星图生成，可在设置中关闭。");
+  lines.push("", "—— 本邮件由本地部署的期末星图生成。");
+  lines.push(...unsubscribeLines());
   return lines.join("\n");
 }

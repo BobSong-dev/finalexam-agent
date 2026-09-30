@@ -32,6 +32,13 @@
 - 间隔复习排程：答错 1 天后再练、答对逐步拉长间隔（上限 60 天），到期知识点会变成计划里的「间隔复习」任务。
 - 人工校正：可确认「需确认」的分析、忽略不可信的考点、修正题目的正确答案；工作区可整份导出与导入。
 - 深色模式与设计 token（正文最小 12px、文字对比度满足 WCAG AA，E2E 中用 axe 校验）。
+- 确定性风险引擎（考试临近 / 进度落后 / 容量超排 / 高频未练，考试已过自动降为提示）+ AI 风险解读（只解释不产生事实）+ 计划抢救（预览零写入、应用带 CAS 防陈旧）。
+- 练习 Agent：简答 AI 判级（失败回退 pending、提交永不阻塞）、提交后 AI 学习诊断与自适应行动建议（确定性候选 + AI 排序）。
+- 学习记忆层：7 路确定性学习信号（优势/薄弱/错题模式/信心校准/节奏/复习负担/趋势）、AI 长期学习画像（指纹门控，事实未变不重复调用）、Tutor 上下文底座。
+- 个性化 Tutor Agent：基于掌握度/最近错题/学习画像/风险的答疑；citation 只能引用服务端 evidence 的 sourceId（幻觉即整条无效）；evidence 摘录确定性选取并真正进入上下文；citation 可点击深链到资料详情并高亮；练习错题处可「问 Tutor」；会话线程 bounded（16 条/线程、20 线程、64KB）。
+- 主动学习：deterministic 提醒引擎（消费风险引擎，LLM 不决定是否提醒）+ Overview 今日提醒条；每日/每周学习简报邮件（事实层确定性、AI 导语可选、发送成功才记幂等锚点、偏好默认全关）；`POST /api/cron/digest` 由部署平台定时调用（需 `FINALE_CRON_SECRET`）。
+- 日历订阅：`GET /api/calendar.ics?token=...` 把未来任务与考试导出为 RFC5545 ICS（UTC 形式、稳定 UID、75 八位组折叠）；高熵订阅 token 只存哈希、可随时撤销、只授权日历读取。
+- AI 质量基线：`npm run eval:ai`（mock/contract，零网络）与 `FINALE_EVAL_LIVE=1` 的 live 模式；`eval:ai:baseline` 保存 live 指标基线，`eval:ai:compare` 对比通过率与 promptVersion 漂移。
 
 ## 运行边界
 
@@ -80,7 +87,11 @@ npm run typecheck
 npm test               # 单元与集成测试（node --test）
 npm run build
 npm run test:http      # 基于 standalone 产物的 HTTP 冒烟（自带 mock provider）
-npm run test:e2e       # Playwright 浏览器端到端（构建后运行）
+npm run test:e2e       # Playwright 浏览器端到端（构建后运行，自带 mock provider）
+npm run eval:ai        # AI 契约评测（mock 模式，零网络；失败退出非 0）
+# FINALE_EVAL_LIVE=1 npm run eval:ai            # live 评测（需真实 Key，报告退出码恒 0）
+# FINALE_EVAL_LIVE=1 npm run eval:ai:baseline   # 保存 live 指标基线到 evals/baselines/
+# npm run eval:ai:compare                       # 最新运行 vs baseline 对比
 ```
 
 浏览器端到端测试使用 `tests/e2e/support/server.mjs` 启动一个固定的 mock AI provider 与 standalone 应用，
@@ -103,6 +114,21 @@ OPENAI_MODEL=gpt-5-mini
 上传后服务端会边写磁盘边计算文件签名和 SHA-256，再在用户明确发起分析时发送给 AI。正常 Files API 链路直接从磁盘流式发送；只有兼容服务不支持文件接口时才使用 Base64/PDF 文本回退。分析失败会将资料标记为“失败”，保留原始文件并允许重试；不会用本地 demo 或伪造结果兜底。
 
 应用会在解析 multipart 前拒绝没有 `Content-Length`、格式错误或超过 55 MB 的请求，并将上传与资料分析串行放入同一个进程内重任务池。其他 API 请求由 1 MB 的 Proxy 缓冲上限保护。生产反向代理仍应设置同等或更严格的硬请求体上限；不要把 Node 服务直接暴露到公网。
+
+## 学习提醒 / 简报邮件 / 日历订阅
+
+- 邮件通道复用 `EMAIL_PROVIDER_URL` / `EMAIL_PROVIDER_TOKEN`（同邮箱验证的 provider 协议：`POST {to, subject, text, purpose}`）。
+- 在「个人资料 → 主动学习通知」开启每日/每周简报（默认全关；`riskAlerts` 控制简报是否包含高风险段）。邮件正文含关闭入口，事实层全部确定性生成，AI 导语仅是可选增强。
+- 定时发送：由部署平台调用 `POST /api/cron/digest`（请求头 `x-cron-secret: $FINALE_CRON_SECRET`，secret 至少 16 字符；未配置时端点返回 503）。推荐每天一次，例如：
+
+  ```cron
+  0 8 * * * curl -fsS -X POST -H "x-cron-secret: $FINALE_CRON_SECRET" http://127.0.0.1:3000/api/cron/digest
+  ```
+
+  同一天/同一 ISO 周幂等，重复调用安全；发送成功才记录锚点，失败下次重试。
+
+- 日历订阅：学习计划页「订阅日历」生成只读订阅地址（`/api/calendar.ics?token=...`）；token 只存哈希、重新生成即撤销旧地址。
+- 可选 `FINALE_PUBLIC_BASE_URL`：配置后简报邮件的关闭入口会附带应用直达链接。
 
 ## 邮箱验证与校内互助配置
 

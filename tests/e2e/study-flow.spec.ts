@@ -162,3 +162,50 @@ test("CSP 使用逐请求 nonce 且脚本策略不再允许 unsafe-inline", asyn
   const secondCsp = second.headers()["content-security-policy"] ?? "";
   expect(/'nonce-([0-9a-f]+)'/.exec(secondCsp)?.[1]).not.toBe(nonce);
 });
+
+test("F4-F6 闭环：Tutor 带证据问答 → 提醒 → 日历订阅 → 学习画像", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".nav-item").first()).toBeVisible();
+
+  // 资料分析页：展开考点卡片里的 Tutor，用快捷提问触发一轮对话。
+  await page.getByRole("button", { name: "资料分析：从资料提取考点" }).click();
+  const tutorTrigger = page.locator(".tutor-trigger").first();
+  await expect(tutorTrigger).toBeVisible({ timeout: 20_000 });
+  await tutorTrigger.click();
+  const panel = page.locator(".tutor-panel").first();
+  await expect(panel).toBeVisible();
+  await panel.locator(".tutor-quick button").first().click();
+  await expect(panel.locator(".tutor-message.assistant").first()).toContainText("识别结构", {
+    timeout: 30_000,
+  });
+
+  // 总览：学习画像卡片（确定性信号兜底）与今日提醒条（有今日任务 → TASKS_TODAY）。
+  await page.getByRole("button", { name: "总览：今天的复习重点" }).click();
+  await expect(page.getByRole("heading", { name: "学习画像" })).toBeVisible();
+  const reminder = page.locator(".reminder-item").first();
+  await expect(reminder).toBeVisible({ timeout: 20_000 });
+  await expect(reminder).toContainText("任务");
+  // 忽略后提醒从视图消失（写 reminderState）。
+  await reminder.locator(".reminder-dismiss").click();
+  await expect(page.locator(".reminder-item")).toHaveCount(0);
+
+  // 计划页：订阅日历（生成 token → 展示订阅地址）。
+  await page.getByRole("button", { name: "学习计划：可完成的复习节奏" }).click();
+  await expect(page.getByRole("heading", { name: "订阅日历" })).toBeVisible();
+  await page.getByRole("button", { name: /生成订阅地址/ }).click();
+  await expect(page.locator(".calendar-url code")).toContainText("/api/calendar.ics?token=", {
+    timeout: 20_000,
+  });
+  // 订阅地址真的能取回 ICS（token 只读授权）。
+  const tokenHref = await page.locator(".calendar-url code").textContent();
+  const ics = await page.request.get(tokenHref!.trim());
+  expect(ics.status()).toBe(200);
+  expect(ics.headers()["content-type"]).toContain("text/calendar");
+  expect(await ics.text()).toContain("BEGIN:VCALENDAR");
+
+  // 总览页（含新组件）可访问性回归。
+  await page.getByRole("button", { name: "总览：今天的复习重点" }).click();
+  await page.waitForTimeout(300);
+  const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(summarizeViolations(results), JSON.stringify(summarizeViolations(results))).toEqual([]);
+});

@@ -350,10 +350,14 @@ function applyPracticeToMastery(
       attempts: 0,
       correct: 0,
     };
+    // 根因修复：legacy/imported 数据可能带非数字 mastery/ease/intervalDays
+    // （NaN 一旦进入 EMA/SRS 会永久传播——clamp 对 NaN 不生效）。
+    // 在写入点把非法值确定性收敛为保守值（未知 = 偏弱），旧数据可自愈。
+    const priorMastery = Number.isFinite(record.mastery) ? record.mastery : 0;
     const next =
       record.attempts === 0
         ? Math.round(observed * 0.6)
-        : Math.round(record.mastery * 0.65 + observed * 0.35);
+        : Math.round(priorMastery * 0.65 + observed * 0.35);
     record.mastery = clamp(next, 0, 100);
     record.attempts += entry.count;
     record.correct += entry.correct;
@@ -372,9 +376,15 @@ const MAX_REVIEW_INTERVAL_DAYS = 60;
  * 只依赖本次正确率、既有间隔和日期，因此可预测、可测试，也不需要额外存储。
  */
 function scheduleNextReview(record: KnowledgeMasteryRecord, observed: number, today: string): void {
-  const ease = clamp((record.ease ?? 0.8) + (observed - 70) / 400, 0.3, 1.2);
+  // 同一根因：非法 ease/intervalDays 收敛为保守默认，避免 NaN 进入 due。
+  const priorEase =
+    typeof record.ease === "number" && Number.isFinite(record.ease) ? record.ease : 0.8;
+  const ease = clamp(priorEase + (observed - 70) / 400, 0.3, 1.2);
   record.ease = Math.round(ease * 100) / 100;
-  const previous = record.intervalDays ?? 0;
+  const previous =
+    typeof record.intervalDays === "number" && Number.isFinite(record.intervalDays)
+      ? record.intervalDays
+      : 0;
   let next: number;
   if (observed < 60) {
     next = MIN_REVIEW_INTERVAL_DAYS;

@@ -144,6 +144,21 @@ const provider = createServer(async (request, response) => {
     });
   }
   if (request.method === "POST" && request.url === "/v1/responses") {
+    // F7：Tutor 对话（finale_tutor_reply schema）——合法回复（citations=[]
+    // 永远合法），让 e2e 能验证完整 Tutor 闭环。
+    if (body.includes("finale_tutor_reply")) {
+      return json(
+        response,
+        envelope(
+          JSON.stringify({
+            answer:
+              "根据练习记录，先看定义再看例题：这个考点的核心是识别结构再选方法。补充说明（非来自你的资料）：考场上先写结论再补过程更稳。",
+            citations: [],
+            followUps: ["要不要再做一道同类题？"],
+          }),
+        ),
+      );
+    }
     if (body.includes("final_exam_study_plan")) {
       const date = body.match(/\\"date\\":\\"(\d{4}-\d{2}-\d{2})\\"/)?.[1] ?? "2099-12-30";
       const courseCode = body.match(/\\"code\\":\\"(E2E-[A-Za-z0-9]+)\\"/)?.[1] ?? "E2E";

@@ -8,19 +8,78 @@ import type { WorkspaceState } from "../workspace-types";
  * 约定：
  * - 任务事件只导出「未来（date >= today）且待完成」的任务——日历的用途是
  *   提醒接下来要做什么，已完成/已错过的任务不进日历；
- * - 考试事件固定 09:00–11:00（本地时区）——只有日期事实，没有时刻事实，
- *   用确定性默认值而不是编造具体时间；
+ * - 考试事件固定 09:00–11:00（学习者本地时区）——只有日期事实，没有时刻
+ *   事实，用确定性默认值而不是编造具体时间；
  * - UID 稳定：`task-{taskId}@finalexam.local` / `exam-{courseId}@finalexam.local`
  *   （重新导出同一 workspace 得到同一 UID，日历客户端据此去重更新）；
- * - DTSTAMP 用 workspace.updatedAt（稳定）；TZID 用 profile.timezone，
- *   不内嵌 VTIMEZONE（主流客户端按 IANA 名解析；不编造偏移）。
+ * - DTSTAMP 用 workspace.updatedAt（稳定）；
+ * - F7：DTSTART/DTEND 一律输出 UTC（…Z）形式——墙钟时间按
+ *   profile.timezone 换算成真实 UTC 瞬时（含 DST 两遍校正）。这消除了对
+ *   TZID+VTIMEZONE 的依赖：严格客户端不需要内嵌 VTIMEZONE 也能正确显示，
+ *   且不受导入数据里畸形 timezone 字符串影响（换算前先做白名单校验）；
+ * - UID 的 id 分量只保留 [A-Za-z0-9_.-]，防止导入的 task/course id 携带
+ *   CRLF 造成 ICS 行注入；
  * - 文本按 RFC5545 §3.3.11 转义；行按 75 八位组折叠；一律 CRLF。
  */
 
 const CRLF = "\r\n";
+const TIMEZONE_PATTERN = /^[A-Za-z0-9_+\-/]+$/;
+
+/** 时区在某时刻的 UTC 偏移（分钟）；畸形时区安全退化为 0（按 UTC 处理）。 */
+export function timeZoneOffsetMinutes(timeZone: string, at: Date): number {
+  let parts: Intl.DateTimeFormatPart[];
+  try {
+    parts = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).formatToParts(at);
+  } catch {
+    return 0;
+  }
+  const get = (type: string) => Number(parts.find((part) => part.type === type)?.value ?? 0);
+  const asUtc = Date.UTC(
+    get("year"),
+    get("month") - 1,
+    get("day"),
+    get("hour") % 24,
+    get("minute"),
+    get("second"),
+  );
+  return Math.round((asUtc - at.getTime()) / 60_000);
+}
+
+/** 学习者本地墙钟（YYYY-MM-DD + HH:MM）→ ICS UTC 时间戳（两遍校正 DST）。 */
+export function wallClockToUtcStamp(date: string, clock: string, timeZone: string): string {
+  const naive = Date.parse(`${date}T${clock}:00Z`);
+  const firstPass = timeZoneOffsetMinutes(timeZone, new Date(naive));
+  const secondPass = timeZoneOffsetMinutes(timeZone, new Date(naive - firstPass * 60_000));
+  return icsUtc(naive - secondPass * 60_000);
+}
+
+function icsUtc(ms: number): string {
+  return `${new Date(ms).toISOString().replace(/[-:]/g, "").split(".")[0]}Z`;
+}
+
+/** 导入数据里的 timezone 可能畸形：白名单 + Intl 可解析校验，否则退 UTC。 */
+function safeTimezone(timeZone: string | undefined): string {
+  const value = (timeZone ?? "").trim();
+  if (!value || !TIMEZONE_PATTERN.test(value) || value.length > 64) return "UTC";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: value });
+    return value;
+  } catch {
+    return "UTC";
+  }
+}
 
 export function buildCalendarIcs(state: WorkspaceState, today: string): string {
-  const timezone = state.profile.timezone || "Asia/Shanghai";
+  const timezone = safeTimezone(state.profile.timezone);
   const stamp = icsTimestampUtc(state.updatedAt) ?? `${today.replace(/-/g, "")}T000000Z`;
   const courseName = new Map(state.courses.map((course) => [course.id, course.name]));
 
@@ -42,8 +101,8 @@ export function buildCalendarIcs(state: WorkspaceState, today: string): string {
       "BEGIN:VEVENT",
       `UID:${taskUid(task.id)}`,
       `DTSTAMP:${stamp}`,
-      `DTSTART;TZID=${timezone}:${task.date.replace(/-/g, "")}T${task.start.replace(":", "")}00`,
-      `DTEND;TZID=${timezone}:${end.date.replace(/-/g, "")}T${end.time.replace(":", "")}00`,
+      `DTSTART:${wallClockToUtcStamp(task.date, task.start, timezone)}`,
+      `DTEND:${wallClockToUtcStamp(end.date, end.time, timezone)}`,
       `SUMMARY:${escapeText(`${course} · ${task.title}（${task.type}）`)}`,
       `DESCRIPTION:${escapeText(
         [
@@ -70,8 +129,8 @@ export function buildCalendarIcs(state: WorkspaceState, today: string): string {
       "BEGIN:VEVENT",
       `UID:${examUid(course.id)}`,
       `DTSTAMP:${stamp}`,
-      `DTSTART;TZID=${timezone}:${course.examDate.replace(/-/g, "")}T090000`,
-      `DTEND;TZID=${timezone}:${course.examDate.replace(/-/g, "")}T110000`,
+      `DTSTART:${wallClockToUtcStamp(course.examDate, "09:00", timezone)}`,
+      `DTEND:${wallClockToUtcStamp(course.examDate, "11:00", timezone)}`,
       `SUMMARY:${escapeText(`考试 · ${course.name}`)}`,
       `DESCRIPTION:${escapeText(
         [
@@ -94,12 +153,18 @@ export function buildCalendarIcs(state: WorkspaceState, today: string): string {
   return lines.map(foldLine).join(CRLF) + CRLF;
 }
 
+/** UID 的 id 分量只保留安全字符（防导入数据携带 CRLF/特殊字符行注入）。 */
+function safeIdComponent(id: string): string {
+  const cleaned = id.replace(/[^A-Za-z0-9_.-]/g, "-").slice(0, 120);
+  return cleaned || "unknown";
+}
+
 export function taskUid(taskId: string): string {
-  return `task-${taskId}@finalexam.local`;
+  return `task-${safeIdComponent(taskId)}@finalexam.local`;
 }
 
 export function examUid(courseId: string): string {
-  return `exam-${courseId}@finalexam.local`;
+  return `exam-${safeIdComponent(courseId)}@finalexam.local`;
 }
 
 /** RFC5545 §3.3.11：反斜杠、分号、逗号转义；换行转义为字面 \n。 */
