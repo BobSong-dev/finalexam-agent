@@ -1,3 +1,5 @@
+export { createCourse, deleteCourse, updateCourse } from "./store/courses";
+export { setInsightHidden, setQuestionAnswerOverride } from "./store/overrides";
 import "server-only";
 
 import {
@@ -5,7 +7,6 @@ import {
   clone,
   emptyWorkspace,
   ensureDirectories,
-  getUploadsDirectory,
   getWorkspace,
   getWorkspaceDataDirectory,
   isWorkspaceState,
@@ -13,7 +14,6 @@ import {
   mutateWorkspaceConditionally,
   normalizeWorkspaceState,
   getStatePath,
-  isValidDateOnly,
   now,
 } from "./store/core";
 import { appendAudit } from "./store/audit";
@@ -43,7 +43,6 @@ export {
   recordPractice,
 } from "./store/practice";
 export type { PracticeResult, PracticeSessionInput, PracticeSubmission } from "./store/practice";
-import { rebuildTasksInState } from "./store/scheduling";
 
 export { isValidClockTime, clockTimeToMinutes } from "./store/scheduling";
 
@@ -72,9 +71,9 @@ export {
   sweepOrphanUploads,
 } from "./store/core";
 
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { readFile, unlink, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import type {
@@ -84,18 +83,15 @@ import type {
   ProcessingJob,
 } from "./ai-types";
 import { migrateWorkspaceRaw } from "./workspace-migrations";
-import type { Course, Question } from "./types";
+import type { Question } from "./types";
 import {
   WORKSPACE_SCHEMA_VERSION,
-  type CourseInput,
   type PublicMaterial,
   type PublicQuestion,
   type PublicWorkspaceState,
   type StoredMaterial,
   type WorkspaceState,
 } from "./workspace-types";
-
-const COURSE_COLORS = ["#6d5dfc", "#10a98b", "#ed8b4a", "#3278c7", "#b863c8", "#d55d78"];
 
 export async function upsertProcessingJob(
   input: Omit<ProcessingJob, "startedAt" | "updatedAt" | "bootId"> & {
@@ -257,49 +253,6 @@ export async function removeProcessingJob(id: string): Promise<void> {
 /** 在租约保护下写入复用结果；租约失效时返回 false，让调用方走真实分析。 */
 
 /** 忽略/恢复一个考点：只影响展示与排期，原始分析保持不变。 */
-export async function setInsightHidden(
-  insightId: string,
-  hidden: boolean,
-): Promise<WorkspaceState> {
-  return mutateWorkspace((state) => {
-    const exists = state.insights.some((item) => item.id === insightId);
-    if (!exists) throw new WorkspaceStoreError("未找到该考点。", 404);
-    const current = new Set(state.hiddenInsights ?? []);
-    if (hidden) current.add(insightId);
-    else current.delete(insightId);
-    state.hiddenInsights = [...current];
-    appendAudit(state, hidden ? "insight.hidden" : "insight.restored", insightId);
-    // 忽略/恢复考点会改变排期依据，任务需要按新的考点集合重排。
-    const courseId = state.insights.find((item) => item.id === insightId)?.courseId;
-    if (courseId) rebuildTasksInState(state);
-    return clone(state);
-  });
-}
-
-/** 修正某道题的正确答案；练习判分与错题回顾都会使用修正后的答案。 */
-export async function setQuestionAnswerOverride(
-  questionId: string,
-  answer: string,
-): Promise<WorkspaceState> {
-  if (typeof answer !== "string" || answer.length > 2_000) {
-    throw new WorkspaceStoreError("答案必须是不超过 2000 字的字符串。", 400);
-  }
-  const trimmed = answer.trim();
-  return mutateWorkspace((state) => {
-    const question = state.questions.find((item) => item.id === questionId);
-    if (!question) throw new WorkspaceStoreError("未找到该题目。", 404);
-    if (!trimmed) {
-      delete state.answerOverrides?.[questionId];
-    } else {
-      state.answerOverrides = {
-        ...(state.answerOverrides ?? {}),
-        [questionId]: { answer: trimmed, updatedAt: now() },
-      };
-    }
-    appendAudit(state, "question.answer_overridden", questionId);
-    return clone(state);
-  });
-}
 
 /** 供 /api/health 与个人资料页展示的存储用量（不暴露路径）。 */
 export async function getStorageUsage(): Promise<{
@@ -441,158 +394,6 @@ export {
   updateWorkspacePatch,
   updateWorkspaceProfile,
 } from "./store/profile";
-
-function normalizeInputText(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
-
-export async function createCourse(
-  input: CourseInput,
-): Promise<{ course: Course; workspace: WorkspaceState }> {
-  const candidate = input && typeof input === "object" ? (input as Partial<CourseInput>) : {};
-  const name = normalizeInputText(candidate.name);
-  const code = normalizeInputText(candidate.code).toUpperCase();
-  const teacher = normalizeInputText(candidate.teacher);
-  const term = normalizeInputText(candidate.term);
-  const examDate = normalizeInputText(candidate.examDate);
-  const priority = candidate.priority;
-  if (!name || !code || !teacher || !term || !isValidDateOnly(examDate)) {
-    throw new WorkspaceStoreError("请完整填写课程名称、课程代码、教师、学期和考试日期。", 400);
-  }
-  if (priority !== "高" && priority !== "中" && priority !== "低")
-    throw new WorkspaceStoreError("课程优先级无效。", 400);
-
-  return mutateWorkspace((state) => {
-    if (
-      state.courses.some(
-        (course) => course.code === code && course.term === term && course.teacher === teacher,
-      )
-    ) {
-      throw new WorkspaceStoreError("这门课程已存在，请直接上传资料。", 409);
-    }
-    const course: Course = {
-      id: randomUUID(),
-      name: name.slice(0, 120),
-      code: code.slice(0, 40),
-      teacher: teacher.slice(0, 80),
-      term: term.slice(0, 80),
-      examDate,
-      priority,
-      mastery: 0,
-      highFrequencyWeight: 0.5,
-      color: COURSE_COLORS[state.courses.length % COURSE_COLORS.length] ?? "#6d5dfc",
-    };
-    state.courses.push(course);
-    appendAudit(state, "course.created", course.id, { code: course.code });
-    rebuildTasksInState(state);
-    return { course: clone(course), workspace: clone(state) };
-  });
-}
-
-export async function updateCourse(
-  id: string,
-  patch: Partial<Pick<Course, "name" | "teacher" | "term" | "examDate" | "priority">>,
-): Promise<WorkspaceState> {
-  return mutateWorkspace((state) => {
-    const course = state.courses.find((item) => item.id === id);
-    if (!course) throw new WorkspaceStoreError("未找到课程。", 404);
-    if (typeof patch.name === "string") {
-      if (!patch.name.trim()) throw new WorkspaceStoreError("课程名称不能为空。", 400);
-      course.name = patch.name.trim().slice(0, 120);
-    }
-    if (typeof patch.teacher === "string") {
-      if (!patch.teacher.trim()) throw new WorkspaceStoreError("任课教师不能为空。", 400);
-      course.teacher = patch.teacher.trim().slice(0, 80);
-    }
-    if (typeof patch.term === "string") {
-      if (!patch.term.trim()) throw new WorkspaceStoreError("学期不能为空。", 400);
-      course.term = patch.term.trim().slice(0, 80);
-    }
-    if (typeof patch.examDate === "string") {
-      if (!isValidDateOnly(patch.examDate)) throw new WorkspaceStoreError("考试日期无效。", 400);
-      course.examDate = patch.examDate;
-    }
-    if (patch.priority !== undefined) {
-      if (!["高", "中", "低"].includes(patch.priority))
-        throw new WorkspaceStoreError("课程优先级无效。", 400);
-      course.priority = patch.priority;
-    }
-    if (
-      state.courses.some(
-        (item) =>
-          item.id !== id &&
-          item.code === course.code &&
-          item.term === course.term &&
-          item.teacher === course.teacher,
-      )
-    ) {
-      throw new WorkspaceStoreError("这门课程已存在。", 409);
-    }
-    appendAudit(state, "course.updated", id);
-    rebuildTasksInState(state);
-    return clone(state);
-  });
-}
-
-export async function deleteCourse(id: string): Promise<WorkspaceState> {
-  const before = await getWorkspace();
-  const owned = before.materials.filter((material) => material.courseId === id);
-  if (!before.courses.some((course) => course.id === id))
-    throw new WorkspaceStoreError("未找到课程。", 404);
-  const workspace = await mutateWorkspace((state) => {
-    const index = state.courses.findIndex((course) => course.id === id);
-    if (index < 0) throw new WorkspaceStoreError("未找到课程。", 404);
-    // 捕获将被删除的考点/题目 id：它们携带的用户级覆盖键需要一并清理。
-    const removedInsightIds = state.insights
-      .filter((item) => item.courseId === id)
-      .map((item) => item.id);
-    const removedQuestionIds = state.questions
-      .filter((item) => item.courseId === id)
-      .map((item) => item.id);
-    state.courses.splice(index, 1);
-    state.materials = state.materials.filter((material) => material.courseId !== id);
-    state.insights = state.insights.filter((item) => item.courseId !== id);
-    state.questions = state.questions.filter((item) => item.courseId !== id);
-    state.tasks = state.tasks.filter((task) => task.courseId !== id);
-    state.assessmentAttempts = state.assessmentAttempts.filter(
-      (attempt) => attempt.courseId !== id,
-    );
-    delete state.courseSyntheses[id];
-    // 课程 id（randomUUID）永不复用，下面这些按课程/其资料索引的状态删除后
-    // 再无引用者：留着只会撑大 workspace.json 或在界面上显示已删课程的内容。
-    // 掌握度只由练习驱动，attempts 已随课程级联，孤儿桶没有任何语义。
-    delete state.knowledgeMastery[id];
-    state.missedTasks = state.missedTasks.filter((task) => task.courseId !== id);
-    state.practiceSessions = state.practiceSessions.filter((item) => item.courseId !== id);
-    if (removedInsightIds.length) {
-      const hidden = new Set(state.hiddenInsights ?? []);
-      for (const insightId of removedInsightIds) hidden.delete(insightId);
-      state.hiddenInsights = [...hidden];
-    }
-    if (removedQuestionIds.length && state.answerOverrides) {
-      for (const questionId of removedQuestionIds) delete state.answerOverrides[questionId];
-    }
-    const deadJobIds = new Set<string>([
-      ...owned.map((material) => `analyze:${material.id}`),
-      `synthesize:${id}`,
-    ]);
-    state.processingErrors = (state.processingErrors ?? []).filter(
-      (item) => !deadJobIds.has(item.id),
-    );
-    for (const material of owned) delete state.documentAnalyses[material.id];
-    appendAudit(state, "course.deleted", id, { materials: owned.length });
-    rebuildTasksInState(state);
-    return clone(state);
-  });
-  await Promise.all(
-    owned.map((material) =>
-      unlink(path.join(getUploadsDirectory(), path.basename(material.objectKey))).catch(
-        () => undefined,
-      ),
-    ),
-  );
-  return workspace;
-}
 
 /** Full raw workspace snapshot for the owner's own backup. Server-only. */
 export async function exportWorkspaceData(): Promise<WorkspaceState> {
