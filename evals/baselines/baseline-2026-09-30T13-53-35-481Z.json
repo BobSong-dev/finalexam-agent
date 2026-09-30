@@ -1,0 +1,42 @@
+{
+  "timestamp": "2026-09-30T13:53:35.481Z",
+  "mode": "live",
+  "model": "deepseek-v4-pro",
+  "promptVersions": {
+    "practice-grading": "practice-grading-v1",
+    "tutor": "tutor-v1",
+    "risk-advice": "risk-advice-v2"
+  },
+  "capabilities": [
+    {
+      "capability": "practice-grading",
+      "cases": 7,
+      "passed": 7,
+      "failed": 0,
+      "schemaPassRate": 1,
+      "groundingPassRate": 1,
+      "gradingAccuracy": 1,
+      "usage": "unavailable"
+    },
+    {
+      "capability": "tutor",
+      "cases": 8,
+      "passed": 8,
+      "failed": 0,
+      "schemaPassRate": 1,
+      "groundingPassRate": 1,
+      "gradingAccuracy": null,
+      "usage": "unavailable"
+    },
+    {
+      "capability": "risk-advice",
+      "cases": 3,
+      "passed": 3,
+      "failed": 0,
+      "schemaPassRate": 1,
+      "groundingPassRate": 1,
+      "gradingAccuracy": null,
+      "usage": "unavailable"
+    }
+  ]
+}

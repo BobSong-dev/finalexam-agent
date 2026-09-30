@@ -26,7 +26,7 @@ import type { WorkspaceState } from "../workspace-types";
  * ai-analysis 的通用导出（不触碰其 document-specific prompt 与业务）。
  */
 
-export const RISK_ADVICE_PROMPT_VERSION = "risk-advice-v1";
+export const RISK_ADVICE_PROMPT_VERSION = "risk-advice-v2";
 
 const AI_REQUEST_TIMEOUT_MS = 60_000;
 const SUMMARY_MAX = 120;
@@ -271,7 +271,10 @@ export function validateRiskAdvice(raw: unknown, input: RiskAdviceInput): RiskAd
 const adviceSchema = {
   type: "object",
   additionalProperties: false,
-  required: ["summary", "priorityRisks", "suggestedActions"],
+  // strict json_schema 要求 required 覆盖全部属性；可选语义用可空类型表达
+  // （模型输出 null，validateRiskAdvice 把 null 当作缺省——F7 live eval
+  // 在真实 provider 上暴露了 v1 的违规：optional 属性未进 required 会 400）。
+  required: ["summary", "priorityRisks", "suggestedActions", "encouragement"],
   properties: {
     summary: { type: "string" },
     priorityRisks: {
@@ -288,7 +291,7 @@ const adviceSchema = {
       },
     },
     suggestedActions: { type: "array", items: { type: "string" } },
-    encouragement: { type: "string" },
+    encouragement: { type: ["string", "null"] },
   },
 } as const;
 

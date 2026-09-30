@@ -141,7 +141,7 @@ test("F/G/H/I/J: fingerprint 组成与失效条件", () => {
     riskAdviceFingerprint(metriced, baseModel),
   );
   // J: promptVersion 参与（通过版本常量变更模拟——此处断言版本在指纹函数内的存在性）
-  assert.equal(RISK_ADVICE_PROMPT_VERSION, "risk-advice-v1");
+  assert.equal(RISK_ADVICE_PROMPT_VERSION, "risk-advice-v2");
   // G(续): model 变化 → miss
   assert.notEqual(
     riskAdviceFingerprint(base, baseModel),

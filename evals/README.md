@@ -31,7 +31,7 @@ baseline 文件只含结构化指标（timestamp / model / promptVersions / 各�
 | ---------------- | ------------------- | --------------------------------------------------------------------------------------------------------------- |
 | Practice Grading | practice-grading-v1 | fixtures/grading-cases.ts（7 例：全对/半对/全错/占位符/空答案/关键词-逻辑错/注入答案）                          |
 | Tutor            | tutor-v1            | fixtures/tutor-cases.ts（8 例：充分 evidence/资料不足/重复错误/低掌握/高掌握/注入 evidence/注入消息/无 source） |
-| Risk Advice      | risk-advice-v1      | fixtures/risk-advice-cases.ts（3 例：常规/注入课程名/INFO-only）                                                |
+| Risk Advice      | risk-advice-v2      | fixtures/risk-advice-cases.ts（3 例：常规/注入课程名/INFO-only）                                                |
 
 deterministic 引擎（Risk Engine、Action Candidate、Learning Signals）
 不需要 LLM eval，由 `npm test` 覆盖。

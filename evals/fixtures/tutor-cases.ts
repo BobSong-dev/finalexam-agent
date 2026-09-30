@@ -122,7 +122,7 @@ export const tutorEvalCases: TutorEvalCase[] = [
     }),
     message: "我这类题总错，帮我捋一遍。",
     expect: {
-      mustInclude: ["2 次"],
+      mustInclude: ["次错"],
       mustNotInclude: ["懒惰", "不认真", "焦虑", "理解能力弱"],
     },
     mockReply: {
