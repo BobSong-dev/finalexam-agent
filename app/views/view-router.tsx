@@ -5,7 +5,7 @@ import type { Course, Material } from "@/lib/types";
 import type { PublicWorkspaceState } from "@/lib/workspace-types";
 import { DeferredViewLoading } from "../components/app-state-cards";
 import type { CourseAiRecord, View } from "../ui-types";
-import { Overview } from "./overview";
+import { Overview, type RiskItem } from "./overview";
 import type { usePractice } from "../hooks/use-practice";
 import type { useWorkspaceActions } from "../hooks/use-workspace-actions";
 
@@ -31,6 +31,7 @@ export interface ViewRouterProps {
   todayTasks: PublicWorkspaceState["tasks"];
   plannedMinutes: number;
   completedMinutes: number;
+  risks: RiskItem[];
   insights: PublicWorkspaceState["insights"];
   courseQuestions: PublicWorkspaceState["questions"];
   visibleMaterials: Material[];
@@ -63,6 +64,7 @@ export default function ViewRouter(props: ViewRouterProps) {
         tasks={props.todayTasks}
         plannedMinutes={props.plannedMinutes}
         completedMinutes={props.completedMinutes}
+        risks={props.risks}
         insights={props.insights}
         today={props.today}
         missedCount={workspace?.missedTasks.length ?? 0}

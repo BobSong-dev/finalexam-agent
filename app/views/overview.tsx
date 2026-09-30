@@ -1,9 +1,23 @@
 "use client";
 
+import { useState } from "react";
 import type { Course, Insight, StudyTask } from "@/lib/types";
 import { TaskRow } from "../components/task-row";
 import type { View } from "../ui-types";
 import { courseById, daysUntilExam, formatExamDate } from "../ui-helpers";
+
+/** F1 · R1：deterministic 风险卡的 DTO（与服务端 lib/agent/risk.ts 结构一致）。 */
+export interface RiskItem {
+  id: string;
+  courseId: string;
+  courseName: string;
+  type: string;
+  severity: "INFO" | "MEDIUM" | "HIGH" | "CRITICAL";
+  score: number;
+  title: string;
+  reasons: string[];
+  metrics: Record<string, number | string>;
+}
 
 type OverviewProps = {
   courseList: Course[];
@@ -13,11 +27,71 @@ type OverviewProps = {
   insights: Insight[];
   today: string;
   missedCount: number;
+  risks: RiskItem[];
   onComplete: (id: string, completed: boolean) => void;
   onNavigate: (view: View) => void;
   onRegenerate: () => void;
   isRegenerating: boolean;
 };
+
+const SEVERITY_LABEL: Record<RiskItem["severity"], string> = {
+  CRITICAL: "严重风险",
+  HIGH: "高风险",
+  MEDIUM: "中风险",
+  INFO: "提示",
+};
+
+/** 只显示最高的一条 actionable 风险；无 actionable 时如有 INFO（考试已过）用普通提示态。 */
+function RiskStrip({ risks }: { risks: RiskItem[] }) {
+  const [expanded, setExpanded] = useState(false);
+  const actionable = risks.filter((risk) => risk.severity !== "INFO");
+  const top = actionable[0];
+  if (top) {
+    return (
+      <div className={`risk-strip risk-${top.severity.toLowerCase()}`}>
+        <button
+          type="button"
+          className="risk-strip-main"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((current) => !current)}
+        >
+          <span className="risk-badge" aria-hidden="true">
+            ⚠
+          </span>
+          <span className="risk-strip-text">
+            <b>
+              {SEVERITY_LABEL[top.severity]} · {top.courseName}
+            </b>
+            <small>{top.title}</small>
+          </span>
+          <span className="risk-toggle">{expanded ? "收起" : "查看原因"}</span>
+        </button>
+        {expanded && (
+          <ul className="risk-reasons">
+            {top.reasons.map((reason) => (
+              <li key={reason}>{reason}</li>
+            ))}
+          </ul>
+        )}
+      </div>
+    );
+  }
+  const info = risks.find((risk) => risk.severity === "INFO");
+  if (!info) return null;
+  return (
+    <div className="risk-strip risk-info">
+      <div className="risk-strip-main">
+        <span className="risk-badge" aria-hidden="true">
+          ○
+        </span>
+        <span className="risk-strip-text">
+          <b>{info.courseName}</b>
+          <small>{info.title}，请确认考试日期是否仍有效。</small>
+        </span>
+      </div>
+    </div>
+  );
+}
 
 export function Overview({
   courseList,
@@ -27,6 +101,7 @@ export function Overview({
   insights,
   today,
   missedCount,
+  risks,
   onComplete,
   onNavigate,
   onRegenerate,
@@ -140,6 +215,7 @@ export function Overview({
           <p className="empty-state">尚无今日任务。点击“重新排期”即可生成首个计划。</p>
         )}
       </div>
+      <RiskStrip risks={risks} />
       {missedCount > 0 && (
         <p className="missed-hint">有 {missedCount} 个错过的任务记录在学习计划页，可重新安排。</p>
       )}

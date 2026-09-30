@@ -3330,6 +3330,114 @@ textarea:focus-visible {
   margin-top: 10px;
 }
 
+/* =========================================================
+   F1 · R1 学习风险条（确定性风险提示；INFO 用普通提示态）
+   ========================================================= */
+.risk-strip {
+  margin-top: 10px;
+  border-radius: 10px;
+  border: 1px solid;
+  overflow: hidden;
+}
+
+.risk-strip-main {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+}
+
+.risk-badge {
+  font-size: 15px;
+  flex: 0 0 auto;
+}
+
+.risk-strip-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.risk-strip-text b {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.risk-strip-text small {
+  font-size: 12px;
+  opacity: 0.9;
+}
+
+.risk-toggle {
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.risk-reasons {
+  margin: 0;
+  padding: 8px 14px 10px 38px;
+  font-size: 12px;
+  line-height: 1.7;
+  border-top: 1px dashed;
+}
+
+.risk-reasons li + li {
+  margin-top: 2px;
+}
+
+/* actionable 等级：文字与背景对比 ≥ 4.5:1（含 12px 小字）。 */
+.risk-critical {
+  background: #fef2f2;
+  border-color: #b91c1c;
+  color: #7f1d1d;
+}
+
+.risk-critical .risk-reasons {
+  border-top-color: #fca5a5;
+}
+
+.risk-high {
+  background: #fff7ed;
+  border-color: #c2410c;
+  color: #7c2d12;
+}
+
+.risk-high .risk-reasons {
+  border-top-color: #fdba74;
+}
+
+.risk-medium {
+  background: #fefce8;
+  border-color: #a16207;
+  color: #713f12;
+}
+
+.risk-medium .risk-reasons {
+  border-top-color: #fde047;
+}
+
+.risk-info {
+  background: #f8fafc;
+  border-color: var(--border);
+  color: var(--text);
+}
+
+.risk-info .risk-strip-main {
+  cursor: default;
+}
+
 .missed-actions {
   display: flex;
   align-items: center;

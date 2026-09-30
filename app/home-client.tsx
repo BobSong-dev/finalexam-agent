@@ -15,6 +15,7 @@ import { usePractice } from "./hooks/use-practice";
 import { useWorkspace } from "./hooks/use-workspace";
 import { useWorkspaceActions } from "./hooks/use-workspace-actions";
 import { useWorkspaceSelection } from "./hooks/use-workspace-selection";
+import { useStudyRisks } from "./hooks/use-study-risks";
 import { courseById, initials } from "./ui-helpers";
 import type { View } from "./ui-types";
 import ViewRouter from "./views/view-router";
@@ -130,6 +131,7 @@ export default function HomeClient({
   const completedMinutes = todayTasks
     .filter((task) => task.status === "已完成")
     .reduce((total, task) => total + task.duration, 0);
+  const riskReport = useStudyRisks(workspace?.updatedAt);
   const profile = workspace?.profile;
 
   const openAiSettings = useCallback(() => {
@@ -172,6 +174,7 @@ export default function HomeClient({
         todayTasks={todayTasks}
         plannedMinutes={plannedMinutes}
         completedMinutes={completedMinutes}
+        risks={riskReport.risks}
         insights={insights}
         courseQuestions={courseQuestions}
         visibleMaterials={visibleMaterials}
