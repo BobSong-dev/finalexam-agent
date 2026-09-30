@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { UPLOAD_ORPHAN_GRACE_MS, getWorkspace, sweepOrphanUploads } from "../lib/workspace-store";
+import { WORKSPACE_SCHEMA_VERSION } from "../lib/workspace-types";
 
 /**
  * Batch 0a 前置：orphan/reconciliation 两个 singleton 随 persistence core 迁移前，
@@ -76,7 +77,7 @@ test("sweepOrphanUploads 显式调用幂等：干净目录返回 0，重复调�
 test("重复 getWorkspace 不会产生重复清扫副作用：状态稳定、无异常", async () => {
   for (let index = 0; index < 12; index += 1) {
     const workspace = await getWorkspace();
-    assert.equal(workspace.version, 2);
+    assert.equal(workspace.version, WORKSPACE_SCHEMA_VERSION);
   }
   const workspace = await getWorkspace();
   assert.deepEqual(workspace.courses, []);

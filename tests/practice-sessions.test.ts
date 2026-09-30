@@ -7,6 +7,7 @@ import test from "node:test";
 import { NextRequest } from "next/server";
 import type { DocumentAnalysis } from "../lib/ai-types";
 import { knowledgeKeysRelated, normalizeKnowledgeKey } from "../lib/knowledge";
+import { WORKSPACE_SCHEMA_VERSION } from "../lib/workspace-types";
 import {
   WorkspaceStoreError,
   answerMatches,
@@ -348,7 +349,7 @@ test("re-analysis and synthesis keep practiced mastery instead of resetting it",
   );
 });
 
-test("v1 workspaces migrate to v2 with a backup and preserved attempts", async () => {
+test("v1 workspaces migrate to the current schema with a backup and preserved attempts", async () => {
   const dir = path.join(os.tmpdir(), `finale-migrate-${process.pid}-${randomUUID()}`);
   await mkdir(dir, { recursive: true });
   const courseId = "course-v1";
@@ -437,7 +438,7 @@ test("v1 workspaces migrate to v2 with a backup and preserved attempts", async (
   process.env.FINALE_DATA_DIR = dir;
   try {
     const migrated = await getWorkspace();
-    assert.equal(migrated.version, 2);
+    assert.equal(migrated.version, WORKSPACE_SCHEMA_VERSION);
     assert.equal(
       migrated.knowledgeMastery[courseId]![normalizeKnowledgeKey("矩阵的秩")]!.mastery,
       62,
@@ -452,7 +453,11 @@ test("v1 workspaces migrate to v2 with a backup and preserved attempts", async (
     const persisted = JSON.parse(await readFile(path.join(dir, "workspace.json"), "utf8")) as {
       version: number;
     };
-    assert.equal(persisted.version, 2, "the migrated state is written back immediately");
+    assert.equal(
+      persisted.version,
+      WORKSPACE_SCHEMA_VERSION,
+      "the migrated state is written back immediately",
+    );
   } finally {
     process.env.FINALE_DATA_DIR = previous;
     await rm(dir, { recursive: true, force: true });

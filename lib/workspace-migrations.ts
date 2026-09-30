@@ -158,7 +158,20 @@ function legacyGrade(question: Question, answer: string): PracticeGrade {
   return actual === expected ? "correct" : "wrong";
 }
 
-export const WORKSPACE_MIGRATIONS: readonly WorkspaceMigration[] = [migrateV1ToV2];
+/**
+ * v2 → v3（F3）：浅迁移。只新增可选字段 learningProfile（AI 长期学习画像，
+ * 单槽 ≤4KB），无结构搬迁——缺省语义 = 尚未生成画像，normalize 层兜底裁剪。
+ * 升版本号的意义：旧文件在首次被 F3 写入前先保留 workspace.v2.bak.json。
+ */
+const migrateV2ToV3: WorkspaceMigration = {
+  from: 2,
+  to: 3,
+  apply(raw) {
+    return { ...raw, version: 3 };
+  },
+};
+
+export const WORKSPACE_MIGRATIONS: readonly WorkspaceMigration[] = [migrateV1ToV2, migrateV2ToV3];
 
 export function migrateWorkspaceRaw(
   raw: Record<string, unknown>,

@@ -147,7 +147,38 @@ export interface PlanGenerationLease {
   startedAt: string;
 }
 
-export const WORKSPACE_SCHEMA_VERSION = 2;
+/**
+ * F3 · Phase 2：AI 长期学习画像（单槽覆盖，总大小 ≤ LEARNING_PROFILE_MAX_BYTES）。
+ * 只保存 AI 的总结性表述；mastery/attempts/trend 等事实一律不复制——
+ * 事实唯一来源仍是 knowledgeMastery / assessmentAttempts / auditLog。
+ */
+export interface LearningProfileHighlight {
+  /** 必须命中派生信号输入中的 knowledgeKey；幻觉 key 整体判无效（502）。 */
+  knowledgeKey: string;
+  /** 必须与输入中该 knowledgeKey 的标题逐字一致（确定性可校验，不可编造）。 */
+  title: string;
+  /** ≤80 字的自然语言说明，只解释、不产生新事实。 */
+  note: string;
+}
+
+export interface LearningProfileSnapshot {
+  updatedAt: string;
+  promptVersion: string;
+  /** SHA-256(promptVersion + model + 压缩后的信号输入)；未变则不重复调用 AI。 */
+  inputFingerprint: string;
+  /** ≤200 字整体叙事。 */
+  narrative: string;
+  strengths: LearningProfileHighlight[];
+  weaknesses: LearningProfileHighlight[];
+  commonMistakes: LearningProfileHighlight[];
+  /** 可观察的学习习惯描述（来自校准/节奏信号），≤3 条，禁止人格评判。 */
+  learningStyleNotes: string[];
+}
+
+/** 序列化后的画像快照字节数上限（防膨胀硬顶）。 */
+export const LEARNING_PROFILE_MAX_BYTES = 4096;
+
+export const WORKSPACE_SCHEMA_VERSION = 3;
 
 export interface WorkspaceState {
   version: typeof WORKSPACE_SCHEMA_VERSION;
@@ -185,6 +216,8 @@ export interface WorkspaceState {
   hiddenInsights?: string[];
   /** 用户修正过的题目答案（questionId → 覆盖值）。 */
   answerOverrides?: Record<string, { answer: string; updatedAt: string }>;
+  /** F3：AI 长期学习画像（单槽；v3 起存在，旧数据缺省 = 尚未生成）。 */
+  learningProfile?: LearningProfileSnapshot;
 }
 
 export type PublicMaterial = Omit<

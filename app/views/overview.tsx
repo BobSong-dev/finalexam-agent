@@ -5,6 +5,10 @@ import type { Course, Insight, StudyTask } from "@/lib/types";
 import { TaskRow } from "../components/task-row";
 import type { View } from "../ui-types";
 import { courseById, daysUntilExam, formatExamDate } from "../ui-helpers";
+import {
+  useLearningProfile,
+  type LearningProfileHighlightDto,
+} from "../hooks/use-learning-profile";
 
 /** F1 · R1：deterministic 风险卡的 DTO（与服务端 lib/agent/risk.ts 结构一致）。 */
 export interface RiskItem {
@@ -384,6 +388,162 @@ function RiskStrip({ risks, onRescueApplied }: { risks: RiskItem[]; onRescueAppl
   );
 }
 
+/** F3：AI 画像条目列表（优势/薄弱点/常见错误共用）。 */
+function ProfileHighlightList({
+  label,
+  icon,
+  items,
+}: {
+  label: string;
+  icon: string;
+  items: LearningProfileHighlightDto[];
+}) {
+  if (!items.length) return null;
+  return (
+    <div className="learning-profile-group">
+      <p className="learning-profile-group-title">
+        <span aria-hidden="true">{icon}</span> {label}
+      </p>
+      <ul>
+        {items.map((item) => (
+          <li key={`${label}:${item.knowledgeKey}`}>
+            <b>{item.title}</b>
+            <small>{item.note}</small>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * F3：学习画像展示入口。确定性信号（优势/薄弱点/常见错误）始终可看，
+ * AI 画像（narrative + 总结）是增强层：未生成时可一键生成，未配置 AI 时
+ * 降级为轻提示。卡片自包含拉取，不依赖父级 props。
+ */
+function LearningProfileCard() {
+  const { view, status, generating, generate } = useLearningProfile();
+  const profile = view?.profile ?? null;
+  const derived = view?.derived;
+  const hasSignals = Boolean(
+    derived &&
+    (derived.strengths.length || derived.weaknesses.length || derived.commonMistakes.length),
+  );
+
+  return (
+    <article className="learning-profile-card">
+      <div className="card-top">
+        <div>
+          <p className="eyebrow">LEARNING PROFILE</p>
+          <h2>学习画像</h2>
+        </div>
+        {status !== "unavailable" && (
+          <button
+            onClick={() => void generate()}
+            disabled={generating || (!hasSignals && !profile)}
+          >
+            {generating ? "生成中…" : profile ? "刷新画像 ↻" : "✦ 生成学习画像"}
+          </button>
+        )}
+      </div>
+
+      {status === "unavailable" && (
+        <p className="learning-profile-hint">AI 未配置，以下学习信号由本地数据直接计算。</p>
+      )}
+      {status === "error" && (
+        <p className="learning-profile-hint">画像生成失败，学习信号不受影响，可稍后重试。</p>
+      )}
+
+      {!view && (status === "idle" || status === "loading") ? (
+        <p className="empty-state">正在读取学习信号…</p>
+      ) : profile ? (
+        <div className="learning-profile-body">
+          <p className="learning-profile-narrative">{profile.narrative}</p>
+          <div className="learning-profile-grid">
+            <ProfileHighlightList label="优势" icon="✓" items={profile.strengths} />
+            <ProfileHighlightList label="薄弱点" icon="△" items={profile.weaknesses} />
+            <ProfileHighlightList label="常见错误" icon="✗" items={profile.commonMistakes} />
+          </div>
+          {profile.learningStyleNotes.length ? (
+            <ul className="learning-profile-notes">
+              {profile.learningStyleNotes.map((note) => (
+                <li key={note}>{note}</li>
+              ))}
+            </ul>
+          ) : null}
+          <small className="learning-profile-updated">
+            AI 总结更新于 {profile.updatedAt.slice(0, 10)}；掌握度与练习记录以数据页为准。
+          </small>
+        </div>
+      ) : derived && hasSignals ? (
+        <div className="learning-profile-body">
+          <div className="learning-profile-grid">
+            {derived.strengths.length ? (
+              <div className="learning-profile-group">
+                <p className="learning-profile-group-title">
+                  <span aria-hidden="true">✓</span> 优势
+                </p>
+                <ul>
+                  {derived.strengths.map((entry) => (
+                    <li key={`s:${entry.courseName}:${entry.title}`}>
+                      <b>{entry.title}</b>
+                      <small>
+                        {entry.courseName} · 掌握 {entry.mastery}% · {entry.attempts} 次练习
+                      </small>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {derived.weaknesses.length ? (
+              <div className="learning-profile-group">
+                <p className="learning-profile-group-title">
+                  <span aria-hidden="true">△</span> 薄弱点
+                </p>
+                <ul>
+                  {derived.weaknesses.map((entry) => (
+                    <li key={`w:${entry.courseName}:${entry.title}`}>
+                      <b>{entry.title}</b>
+                      <small>
+                        {entry.courseName} · 掌握 {entry.mastery}% · {entry.attempts} 次练习
+                        {entry.due ? ` · 复习到期 ${entry.due}` : ""}
+                      </small>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {derived.commonMistakes.length ? (
+              <div className="learning-profile-group">
+                <p className="learning-profile-group-title">
+                  <span aria-hidden="true">✗</span> 常见错误
+                </p>
+                <ul>
+                  {derived.commonMistakes.map((entry) => (
+                    <li key={`m:${entry.courseName}:${entry.title}`}>
+                      <b>{entry.title}</b>
+                      <small>
+                        {entry.courseName} · 错 {entry.wrongCount} 次 · 部分 {entry.partialCount} 次
+                      </small>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+          <small className="learning-profile-updated">
+            以上由练习记录直接计算；生成 AI 画像可获得跨课程的长期总结。
+          </small>
+        </div>
+      ) : (
+        <p className="empty-state">
+          还没有足够的练习记录。完成几次练习后，这里会沉淀你的长期学习画像。
+        </p>
+      )}
+    </article>
+  );
+}
+
 export function Overview({
   courseList,
   tasks,
@@ -510,6 +670,8 @@ export function Overview({
       {missedCount > 0 && (
         <p className="missed-hint">有 {missedCount} 个错过的任务记录在学习计划页，可重新安排。</p>
       )}
+
+      <LearningProfileCard />
 
       <section className="lower-grid">
         <article className="mastery-card">

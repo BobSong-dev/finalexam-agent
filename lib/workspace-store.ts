@@ -8,7 +8,7 @@ import "server-only";
  *
  *   core(persistence+singleton) / audit / usage / auth / community / practice /
  *   review / scheduling / content-lifecycle / materials / synthesis / plan /
- *   profile / courses / overrides / jobs / projection / transfer
+ *   profile / courses / overrides / jobs / projection / transfer / learning
  */
 
 export {
@@ -109,3 +109,5 @@ export {
   importWorkspaceData,
   resetWorkspaceForTests,
 } from "./store/transfer";
+
+export { readLearningProfile, saveLearningProfileSnapshot } from "./store/learning";

@@ -6,6 +6,7 @@ import {
   generatePracticeDiagnosis,
   type PracticeDiagnosisInput,
 } from "@/lib/agent/practice-diagnosis";
+import { refreshLearningProfile } from "@/lib/agent/profile-summary";
 import type { Question, PracticeGrade } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -39,6 +40,13 @@ export const POST = withRoute(
       masteryBefore,
       enriched.aiFeedback,
     );
+    // F3：提交链后缀——刷新长期学习画像。指纹未变则零模型调用；
+    // 任何失败（AI 未配置/超时/校验不过）只缺画像，绝不影响提交结果。
+    await refreshLearningProfile({
+      model: undefined,
+      requestKey: request.headers.get("x-openai-api-key"),
+      requestBaseUrl: request.headers.get("x-openai-base-url"),
+    }).catch(() => undefined);
     // F2 · P3：诊断后生成自适应行动建议（确定性候选 + AI 排序；失败缺省）。
     const actions = await buildActions(request, submission.courseId, result);
     return NextResponse.json(

@@ -573,6 +573,9 @@ try {
       // F2 · P2：练习提交成功后附带一次 AI 学习诊断调用（失败仅缺字段，
       // 不影响提交结果）；mock 返回非诊断 JSON → 校验失败 → 诊断缺省，属预期降级。
       "POST /v1/responses",
+      // F3：练习提交链后缀——长期学习画像刷新（首次提交指纹必 miss → 调用；
+      // mock 返回非画像 JSON → 校验失败 → 画像缺省，提交不受影响，属预期降级）。
+      "POST /v1/responses",
     ],
   );
   console.log("HTTP end-to-end smoke: passed");

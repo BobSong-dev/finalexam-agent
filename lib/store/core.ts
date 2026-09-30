@@ -5,8 +5,13 @@ import { mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from 
 import path from "node:path";
 import { dataDirectoryInput } from "../config";
 import { migrateWorkspaceRaw } from "../workspace-migrations";
-import { WORKSPACE_SCHEMA_VERSION } from "../workspace-types";
-import type { WorkspaceState, AssessmentAttempt } from "../workspace-types";
+import { LEARNING_PROFILE_MAX_BYTES, WORKSPACE_SCHEMA_VERSION } from "../workspace-types";
+import type {
+  LearningProfileHighlight,
+  LearningProfileSnapshot,
+  WorkspaceState,
+  AssessmentAttempt,
+} from "../workspace-types";
 import type { Insight } from "../types";
 
 /** Batch 0a 随 emptyWorkspace 一并迁入的领域默认值（profile 侧也引用）。 */
@@ -253,7 +258,85 @@ export function normalizeWorkspaceState(value: WorkspaceState): WorkspaceState {
     answerOverrides: isRecord(candidate.answerOverrides)
       ? (candidate.answerOverrides as WorkspaceState["answerOverrides"])
       : {},
+    learningProfile: sanitizeLearningProfile(candidate.learningProfile),
   };
+}
+
+// ── F3：学习画像快照的确定性裁剪（磁盘旧数据 / AI 输出共用）──────────────
+
+const PROFILE_HIGHLIGHTS_MAX = 5;
+const PROFILE_NOTES_MAX = 3;
+const PROFILE_NARRATIVE_MAX = 200;
+const PROFILE_NOTE_MAX = 80;
+
+function sanitizeHighlight(value: unknown): LearningProfileHighlight | undefined {
+  if (!isRecord(value)) return undefined;
+  const knowledgeKey = typeof value.knowledgeKey === "string" ? value.knowledgeKey.trim() : "";
+  const title = typeof value.title === "string" ? value.title.trim() : "";
+  const note = typeof value.note === "string" ? value.note.trim() : "";
+  if (!knowledgeKey || knowledgeKey.length > 120 || !title || title.length > 160) return undefined;
+  if (!note) return undefined;
+  return { knowledgeKey, title, note: note.slice(0, PROFILE_NOTE_MAX) };
+}
+
+function sanitizeHighlights(value: unknown): LearningProfileHighlight[] {
+  if (!Array.isArray(value)) return [];
+  const highlights: LearningProfileHighlight[] = [];
+  for (const entry of value) {
+    const sanitized = sanitizeHighlight(entry);
+    if (sanitized) highlights.push(sanitized);
+    if (highlights.length >= PROFILE_HIGHLIGHTS_MAX) break;
+  }
+  return highlights;
+}
+
+function byteLength(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
+}
+
+/**
+ * 校验并裁剪画像快照：字段形状、条数/长度上限、总大小 ≤4KB
+ * （超限时从各列表尾部逐步丢弃）。任何关键字段无效 → 整体丢弃（缺省），
+ * 绝不返回半修复的数据——画像只是 AI 总结，丢弃即回退为"未生成"。
+ */
+export function sanitizeLearningProfile(value: unknown): LearningProfileSnapshot | undefined {
+  if (!isRecord(value)) return undefined;
+  const updatedAt = typeof value.updatedAt === "string" ? value.updatedAt : "";
+  const promptVersion = typeof value.promptVersion === "string" ? value.promptVersion.trim() : "";
+  const inputFingerprint =
+    typeof value.inputFingerprint === "string" ? value.inputFingerprint.trim() : "";
+  const narrative = typeof value.narrative === "string" ? value.narrative.trim() : "";
+  if (!updatedAt || updatedAt.length > 40 || !promptVersion || promptVersion.length > 40)
+    return undefined;
+  if (!inputFingerprint || inputFingerprint.length > 128 || !narrative) return undefined;
+  const snapshot: LearningProfileSnapshot = {
+    updatedAt,
+    promptVersion,
+    inputFingerprint,
+    narrative: narrative.slice(0, PROFILE_NARRATIVE_MAX),
+    strengths: sanitizeHighlights(value.strengths),
+    weaknesses: sanitizeHighlights(value.weaknesses),
+    commonMistakes: sanitizeHighlights(value.commonMistakes),
+    learningStyleNotes: Array.isArray(value.learningStyleNotes)
+      ? value.learningStyleNotes
+          .filter((note): note is string => typeof note === "string" && Boolean(note.trim()))
+          .map((note) => note.trim().slice(0, PROFILE_NOTE_MAX))
+          .slice(0, PROFILE_NOTES_MAX)
+      : [],
+  };
+  // 防膨胀硬顶：超预算时先丢 style notes，再从尾部丢各列表条目。
+  while (byteLength(snapshot) > LEARNING_PROFILE_MAX_BYTES) {
+    if (snapshot.learningStyleNotes.length)
+      snapshot.learningStyleNotes = snapshot.learningStyleNotes.slice(0, -1);
+    else if (snapshot.commonMistakes.length)
+      snapshot.commonMistakes = snapshot.commonMistakes.slice(0, -1);
+    else if (snapshot.weaknesses.length) snapshot.weaknesses = snapshot.weaknesses.slice(0, -1);
+    else if (snapshot.strengths.length) snapshot.strengths = snapshot.strengths.slice(0, -1);
+    else {
+      snapshot.narrative = snapshot.narrative.slice(0, Math.max(1, snapshot.narrative.length - 50));
+    }
+  }
+  return snapshot;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
