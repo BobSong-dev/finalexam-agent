@@ -2,6 +2,10 @@ import { NextResponse } from "next/server";
 import { withRoute } from "@/lib/route-kit";
 import { recordPractice, toPublicWorkspace, type PracticeSubmission } from "@/lib/workspace-store";
 import { evaluateFreeTextAnswer, toPracticeGrade } from "@/lib/agent/practice-grading";
+import {
+  generatePracticeDiagnosis,
+  type PracticeDiagnosisInput,
+} from "@/lib/agent/practice-diagnosis";
 import type { Question, PracticeGrade } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -24,7 +28,17 @@ export const POST = withRoute(
     // F2：简答题 AI 判级（mutation 之外）。用户已自评的题不调模型；
     // AI 失败的题保持 pending，提交永不阻塞。
     const enriched = await enrichWithAiGrading(request, submission);
+    // 提交前读取掌握度快照（诊断的 masteryBefore 来源；读取不写）。
+    const masteryBefore = await readMasterySnapshot(submission.courseId);
     const result = await recordPractice(enriched.submission);
+    // F2 · P2：提交成功后生成 AI 学习诊断（不阻塞：失败仅缺字段）。
+    const diagnosis = await buildDiagnosis(
+      request,
+      submission.courseId,
+      result,
+      masteryBefore,
+      enriched.aiFeedback,
+    );
     return NextResponse.json(
       {
         accepted: true,
@@ -37,6 +51,7 @@ export const POST = withRoute(
         nextAction: "plan_rebuilt",
         aiGradedCount: enriched.aiGradedCount,
         aiFeedback: enriched.aiFeedback,
+        diagnosis,
         notice:
           result.graded < result.total
             ? "已根据可判分题目更新掌握度；未自评且 AI 未判的简答题不计分。"
@@ -189,4 +204,76 @@ async function enrichWithAiGrading(
     aiGradedCount: graded,
     aiFeedback,
   };
+}
+
+/** 提交前的知识点掌握度快照（只读；诊断的 masteryBefore）。 */
+async function readMasterySnapshot(courseId: string): Promise<Record<string, number>> {
+  const { getWorkspace } = await import("@/lib/workspace-store");
+  const state = await getWorkspace();
+  const bucket = state.knowledgeMastery[courseId] ?? {};
+  return Object.fromEntries(Object.entries(bucket).map(([key, record]) => [key, record.mastery]));
+}
+
+/** 从提交结果组装诊断输入并调用 AI（失败返回 undefined，不阻塞）。 */
+async function buildDiagnosis(
+  request: Request,
+  courseId: string,
+  result: {
+    workspace: {
+      courses: Array<{ id: string; name: string }>;
+      knowledgeMastery: Record<string, Record<string, { mastery: number }>>;
+      assessmentAttempts: Array<{ items: Array<{ knowledgeKey: string; grade: string }> }>;
+    };
+    correct: number;
+    total: number;
+  },
+  masteryBefore: Record<string, number>,
+  aiFeedback: Record<string, { missingPoints: string[]; feedback: string }>,
+): Promise<unknown> {
+  try {
+    const course = result.workspace.courses.find((item) => item.id === courseId);
+    const attempt = result.workspace.assessmentAttempts[0];
+    if (!attempt) return undefined;
+    const byKey = new Map<string, { result: string; count: number }>();
+    for (const item of attempt.items) {
+      const entry = byKey.get(item.knowledgeKey) ?? { result: "correct", count: 0 };
+      if (item.grade === "wrong" || entry.result === "wrong") entry.result = "wrong";
+      else if (item.grade === "partial" && entry.result !== "wrong") entry.result = "partial";
+      else if (item.grade === "pending" && entry.result === "correct") entry.result = "pending";
+      entry.count += 1;
+      byKey.set(item.knowledgeKey, entry);
+    }
+    const bucketAfter = result.workspace.knowledgeMastery[courseId] ?? {};
+    const input: PracticeDiagnosisInput = {
+      ...(course ? { courseName: course.name } : {}),
+      totalQuestions: result.total,
+      correctCount: result.correct,
+      partialCount: attempt.items.filter((item) => item.grade === "partial").length,
+      wrongCount: attempt.items.filter((item) => item.grade === "wrong").length,
+      topics: [...byKey.entries()].map(([knowledgeKey, summary]) => ({
+        knowledgeKey,
+        ...(masteryBefore[knowledgeKey] !== undefined
+          ? { masteryBefore: masteryBefore[knowledgeKey] }
+          : {}),
+        ...(bucketAfter[knowledgeKey] !== undefined
+          ? { masteryAfter: bucketAfter[knowledgeKey]!.mastery }
+          : {}),
+        result: summary.result as "correct" | "partial" | "wrong" | "pending",
+      })),
+      aiFeedback: Object.entries(aiFeedback).map(([questionId, info]) => ({
+        questionId,
+        missingPoints: info.missingPoints,
+        feedback: info.feedback,
+      })),
+    };
+    return await generatePracticeDiagnosis(
+      {
+        requestKey: request.headers.get("x-openai-api-key"),
+        requestBaseUrl: request.headers.get("x-openai-base-url"),
+      },
+      input,
+    );
+  } catch {
+    return undefined; // 诊断永不影响已成功的提交
+  }
 }

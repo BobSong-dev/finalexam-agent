@@ -34,6 +34,13 @@ export function usePractice(
       { feedback: string; matchedPoints: string[]; missingPoints: string[]; nextSuggestion: string }
     >
   >({});
+  /** F2 · P2：本次练习的 AI 学习诊断（提交响应携带；不持久化）。 */
+  const [diagnosis, setDiagnosis] = useState<{
+    summary: string;
+    strengths: string[];
+    weaknesses: Array<{ knowledgeKey: string; reason: string }>;
+    nextActions: string[];
+  } | null>(null);
 
   const reset = useCallback(() => {
     setAnswers({});
@@ -42,6 +49,7 @@ export function usePractice(
     setSubmitted(false);
     setReveal([]);
     setAiFeedback({});
+    setDiagnosis(null);
   }, []);
 
   const clearSession = useCallback(() => {
@@ -114,11 +122,18 @@ export function usePractice(
             nextSuggestion: string;
           }
         >;
+        diagnosis?: {
+          summary: string;
+          strengths: string[];
+          weaknesses: Array<{ knowledgeKey: string; reason: string }>;
+          nextActions: string[];
+        };
       };
       if (!payload.workspace) throw new Error("练习结果响应不完整，请重试。 ");
       onWorkspace(payload.workspace);
       setReveal(payload.revealed ?? []);
       setAiFeedback(payload.aiFeedback ?? {});
+      setDiagnosis(payload.diagnosis ?? null);
       setSubmitted(true);
       const graded = payload.graded ?? payload.total ?? 0;
       const pending = (payload.total ?? 0) - graded;
@@ -156,6 +171,7 @@ export function usePractice(
     submitting,
     reveal,
     aiFeedback,
+    diagnosis,
     start,
     submit,
     reset,

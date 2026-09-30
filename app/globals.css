@@ -4738,3 +4738,50 @@ textarea:focus-visible {
     background: rgba(255, 255, 255, 0.05);
   }
 }
+
+/* ── F2 · P2：AI 学习诊断区（advisory，与评分事实区分）────────────── */
+.practice-diagnosis {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-sunken);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.practice-diagnosis-heading {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.practice-diagnosis-summary {
+  font-size: 13.5px;
+  margin: 0;
+}
+
+.practice-diagnosis-block {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.practice-diagnosis-block b {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.practice-diagnosis-block ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+
+.practice-diagnosis-block em {
+  font-style: normal;
+  font-weight: 600;
+}

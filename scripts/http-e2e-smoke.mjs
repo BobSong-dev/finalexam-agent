@@ -570,6 +570,9 @@ try {
       "DELETE /v1/files/file_http_smoke",
       "POST /v1/responses",
       "POST /v1/responses",
+      // F2 · P2：练习提交成功后附带一次 AI 学习诊断调用（失败仅缺字段，
+      // 不影响提交结果）；mock 返回非诊断 JSON → 校验失败 → 诊断缺省，属预期降级。
+      "POST /v1/responses",
     ],
   );
   console.log("HTTP end-to-end smoke: passed");

@@ -28,6 +28,13 @@ type PracticeViewProps = {
     string,
     { feedback: string; matchedPoints: string[]; missingPoints: string[]; nextSuggestion: string }
   >;
+  /** F2 · P2：本次练习的 AI 学习诊断（advisory；AI 失败时缺省）。 */
+  diagnosis?: {
+    summary: string;
+    strengths: string[];
+    weaknesses: Array<{ knowledgeKey: string; reason: string }>;
+    nextActions: string[];
+  } | null;
   onSelectCourse: (id: string) => void;
   onStart: (knowledge?: string) => void;
   onChange: (id: string, value: string) => void;
@@ -56,6 +63,7 @@ export default function PracticeView(props: PracticeViewProps) {
     submitting,
     revealed,
     aiFeedback,
+    diagnosis,
     onSelectCourse,
     onStart,
     onChange,
@@ -241,6 +249,44 @@ export default function PracticeView(props: PracticeViewProps) {
                 </button>
               )}
             </div>
+            {submitted && diagnosis && (
+              <div className="practice-diagnosis">
+                <p className="practice-diagnosis-heading">✦ AI 学习诊断（参考建议，非评分事实）</p>
+                <p className="practice-diagnosis-summary">{diagnosis.summary}</p>
+                {diagnosis.strengths.length ? (
+                  <div className="practice-diagnosis-block">
+                    <b>本次掌握较好</b>
+                    <ul>
+                      {diagnosis.strengths.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {diagnosis.weaknesses.length ? (
+                  <div className="practice-diagnosis-block">
+                    <b>薄弱点</b>
+                    <ul>
+                      {diagnosis.weaknesses.map((item) => (
+                        <li key={item.knowledgeKey}>
+                          <em>{item.knowledgeKey}</em> — {item.reason}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {diagnosis.nextActions.length ? (
+                  <div className="practice-diagnosis-block">
+                    <b>下一步建议</b>
+                    <ul>
+                      {diagnosis.nextActions.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+              </div>
+            )}
           </section>
           <PracticeSidebar weakest={weakest} attempts={attempts} />
         </div>
