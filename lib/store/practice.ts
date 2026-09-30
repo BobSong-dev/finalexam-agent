@@ -167,6 +167,13 @@ export interface PracticeSubmission {
   questionIds?: string[];
   /** 简答题自评：correct / partial / wrong。 */
   selfGrades?: Record<string, PracticeGrade>;
+  /**
+   * F2：AI 简答判级（route 层折算后的 PracticeGrade）。用户自评优先——
+   * 只有该题没有 selfGrades 时才采用 AI 判级，人永远可以推翻 AI。
+   */
+  aiGrades?: Record<string, PracticeGrade>;
+  /** F2：AI 判分反馈（仅随 item 持久化展示，不参与任何计算）。 */
+  aiFeedback?: Record<string, string>;
   selfRating?: number;
 }
 
@@ -227,18 +234,27 @@ export async function recordPractice(
 
     const items: AssessmentAttemptItem[] = scope.map((question) => {
       const answer = String(input.answers[question.id] ?? "").slice(0, 5_000);
+      // 判级优先级：用户自评 > AI 判级（F2）> 规则（单选/填空自动，简答 pending）。
+      const selfGrade = input.selfGrades?.[question.id];
+      const aiGrade = input.aiGrades?.[question.id];
+      const feedback = input.aiFeedback?.[question.id];
+      const grade =
+        question.type === "简答"
+          ? (selfGrade ?? aiGrade ?? (answer.trim() ? ("pending" as const) : ("wrong" as const)))
+          : gradeAnswer({ ...question, answer: effectiveAnswer(state, question) }, answer);
       return {
         questionId: question.id,
         knowledgeKey: questionKey(question),
         knowledge: question.knowledge,
         prompt: question.prompt.slice(0, 500),
         answer,
-        // 用户修正过的答案优先；gradeAnswer 保持纯函数，这里传覆盖后的题目。
-        grade: gradeAnswer(
-          { ...question, answer: effectiveAnswer(state, question) },
-          answer,
-          input.selfGrades?.[question.id],
-        ),
+        grade,
+        ...(selfGrade
+          ? { gradingSource: "self" as const }
+          : aiGrade && question.type === "简答"
+            ? { gradingSource: "ai" as const }
+            : { gradingSource: "rule" as const }),
+        ...(feedback && feedback.trim() ? { feedback: feedback.trim().slice(0, 150) } : {}),
       };
     });
     const revealed: PracticeReveal[] = scope.map((question, index) => ({

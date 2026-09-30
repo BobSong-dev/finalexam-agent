@@ -58,6 +58,10 @@ export interface AssessmentAttemptItem {
   prompt: string;
   answer: string;
   grade: PracticeGrade;
+  /** F2：判级来源（旧数据无此字段 = rule/self 混合的历史路径）。 */
+  gradingSource?: "ai" | "self" | "rule";
+  /** F2：AI 判分反馈（≤150 字，仅展示；旧数据无此字段）。 */
+  feedback?: string;
 }
 
 export interface AssessmentAttempt {

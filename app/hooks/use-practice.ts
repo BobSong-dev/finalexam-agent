@@ -27,6 +27,13 @@ export function usePractice(
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [reveal, setReveal] = useState<PracticeReveal[]>([]);
+  /** F2：AI 判分反馈（questionId → advisory 信息，仅展示）。 */
+  const [aiFeedback, setAiFeedback] = useState<
+    Record<
+      string,
+      { feedback: string; matchedPoints: string[]; missingPoints: string[]; nextSuggestion: string }
+    >
+  >({});
 
   const reset = useCallback(() => {
     setAnswers({});
@@ -34,6 +41,7 @@ export function usePractice(
     setRating(undefined);
     setSubmitted(false);
     setReveal([]);
+    setAiFeedback({});
   }, []);
 
   const clearSession = useCallback(() => {
@@ -97,10 +105,20 @@ export function usePractice(
         total?: number;
         graded?: number;
         revealed?: PracticeReveal[];
+        aiFeedback?: Record<
+          string,
+          {
+            feedback: string;
+            matchedPoints: string[];
+            missingPoints: string[];
+            nextSuggestion: string;
+          }
+        >;
       };
       if (!payload.workspace) throw new Error("练习结果响应不完整，请重试。 ");
       onWorkspace(payload.workspace);
       setReveal(payload.revealed ?? []);
+      setAiFeedback(payload.aiFeedback ?? {});
       setSubmitted(true);
       const graded = payload.graded ?? payload.total ?? 0;
       const pending = (payload.total ?? 0) - graded;
@@ -137,6 +155,7 @@ export function usePractice(
     submitted,
     submitting,
     reveal,
+    aiFeedback,
     start,
     submit,
     reset,

@@ -16,6 +16,13 @@ const SELF_GRADES: Array<{ grade: PracticeGrade; label: string }> = [
   { grade: "wrong", label: "没答对" },
 ];
 
+export interface AiFeedbackInfo {
+  feedback: string;
+  matchedPoints: string[];
+  missingPoints: string[];
+  nextSuggestion: string;
+}
+
 export default function QuestionItem({
   index,
   question,
@@ -23,6 +30,8 @@ export default function QuestionItem({
   grade,
   reveal,
   submitted,
+  aiFeedback,
+  gradingSource,
   onChange,
   onGradeChange,
   onCorrectAnswer,
@@ -33,6 +42,10 @@ export default function QuestionItem({
   grade?: PracticeGrade;
   reveal?: PracticeReveal;
   submitted: boolean;
+  /** F2：AI 判分反馈（advisory，与 deterministic 结果视觉区分）。 */
+  aiFeedback?: AiFeedbackInfo;
+  /** F2：判级来源标记。 */
+  gradingSource?: "ai" | "self" | "rule";
   onChange: (id: string, value: string) => void;
   onGradeChange: (id: string, grade: PracticeGrade | undefined) => void;
   /** 修正这道题的正确答案（提交后才可编辑）。 */
@@ -117,6 +130,23 @@ export default function QuestionItem({
             </button>
             <small>{reveal.explanation}</small>
             {question.pitfalls ? <small>易错：{question.pitfalls}</small> : null}
+            {aiFeedback && (
+              <div className="ai-grading">
+                <p className="ai-grading-heading">
+                  ✦ AI 判分{gradingSource === "ai" ? "" : "（参考）"}
+                </p>
+                <p>{aiFeedback.feedback}</p>
+                {aiFeedback.matchedPoints.length ? (
+                  <small>已覆盖：{aiFeedback.matchedPoints.join("；")}</small>
+                ) : null}
+                {aiFeedback.missingPoints.length ? (
+                  <small>缺失要点：{aiFeedback.missingPoints.join("；")}</small>
+                ) : null}
+                {aiFeedback.nextSuggestion ? (
+                  <small>建议：{aiFeedback.nextSuggestion}</small>
+                ) : null}
+              </div>
+            )}
             <span className="source-link">⌁ {question.source}</span>
           </div>
         )}

@@ -23,6 +23,11 @@ type PracticeViewProps = {
   submitted: boolean;
   submitting: boolean;
   revealed: PracticeReveal[];
+  /** F2：AI 判分反馈（questionId → advisory）。 */
+  aiFeedback?: Record<
+    string,
+    { feedback: string; matchedPoints: string[]; missingPoints: string[]; nextSuggestion: string }
+  >;
   onSelectCourse: (id: string) => void;
   onStart: (knowledge?: string) => void;
   onChange: (id: string, value: string) => void;
@@ -50,6 +55,7 @@ export default function PracticeView(props: PracticeViewProps) {
     submitted,
     submitting,
     revealed,
+    aiFeedback,
     onSelectCourse,
     onStart,
     onChange,
@@ -185,6 +191,10 @@ export default function PracticeView(props: PracticeViewProps) {
                 grade={grades[question.id]}
                 reveal={revealById.get(question.id)}
                 submitted={submitted}
+                aiFeedback={aiFeedback?.[question.id]}
+                gradingSource={
+                  grades[question.id] ? "self" : aiFeedback?.[question.id] ? "ai" : "rule"
+                }
                 onChange={onChange}
                 onGradeChange={onGradeChange}
                 onCorrectAnswer={onCorrectAnswer}
