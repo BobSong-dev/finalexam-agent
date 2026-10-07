@@ -66,6 +66,21 @@ export async function recoverStaleJobs(): Promise<void> {
   }
 }
 
+/**
+ * 注册进程关停钩子（SIGTERM/SIGINT 前排空在途任务）。
+ * 必须放在本模块而不是 instrumentation.ts：Next 会把 instrumentation
+ * 同时按 Node 与 Edge 两个 runtime 编译，Edge 侧对 process.once 做静态
+ * 扫描会持续告警（运行时 NEXT_RUNTIME 守卫挡不住编译期扫描）；本模块
+ * 只经动态 import 进入 Node 路径，不参与 Edge 编译。
+ */
+export function registerShutdownHooks(): void {
+  const stop = () => {
+    void drainAiJobs().finally(() => undefined);
+  };
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
+}
+
 export async function drainAiJobs(timeoutMs = 12_000): Promise<void> {
   jobs().shuttingDown = true;
   const deadline = Date.now() + timeoutMs;
