@@ -18,4 +18,3 @@ blob-report/
 
 # 无关的本地克隆（第三方项目 Spider_XHS），不属于本仓库
 xhs/
-dist/

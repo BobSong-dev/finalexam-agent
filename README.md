@@ -176,19 +176,6 @@ Authorization: Bearer <token>
 
 `moderation/queue` 返回待审核资料列表、未处理举报列表和当前可解锁资料数量；`reports/:id/resolve` 幂等关闭一条举报并记录处理说明。这两个接口仅存在于服务端，不会出现在页面或公开工作区数据中。
 
-## Windows 便携包（免安装 exe 体验）
-
-```powershell
-npm run package:win
-```
-
-产出 `dist/finalexam-agent-windows/`（及同名 zip）：内置 `node.exe`，目标机器**无需安装任何运行时**。把整个文件夹拷走，双击 `finalexam.bat` 即启动并自动打开浏览器（默认 `http://127.0.0.1:3210`，仅本机回环监听）。
-
-- **数据**：全部在文件夹内的 `data\`，备份/迁移 = 复制整个文件夹；升级 = 用新包替换但保留旧包的 `data\` 与 `.env`。
-- **配置**：把包内 `.env.example` 复制为 `.env`（与 `finalexam.bat` 同级）填写 AI 密钥等，重启生效（外部环境变量优先，文件内后写的键覆盖先写的）。
-- 打包脚本会排除构建机上的本地 `data/`（真实用户数据绝不入包）。
-- 说明：真正的"单文件 exe"在 Node 生态没有可靠支持（pkg 停维护、Node SEA 不支持目录型应用）；此便携包是自托管应用的标准分发形态。端口冲突时在 `.env` 写 `PORT=其他端口`。
-
 ## Docker 自托管
 
 ```powershell
