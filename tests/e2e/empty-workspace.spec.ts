@@ -21,12 +21,21 @@ function summarizeViolations(results: Pick<AxeResults, "violations">) {
 
 test("空工作区：onboarding 清晰、可访问、所有端点返回合法空态", async ({ page }) => {
   await page.goto("/");
+  await expect(page.getByRole("button", { name: "校内互助：审核后同校共享" })).toHaveCount(0);
+
   await expect(page.getByRole("heading", { name: "先创建你的第一门课程" })).toBeVisible({
     timeout: 30_000,
   });
 
   const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
   expect(summarizeViolations(results), JSON.stringify(summarizeViolations(results))).toEqual([]);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(page.getByRole("button", { name: /创建第一门课程/ })).toBeInViewport();
+  await expect(page.getByRole("button", { name: "从 JSON 恢复" })).toBeVisible();
+  const dark = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa"]).analyze();
+  expect(summarizeViolations(dark)).toEqual([]);
 
   // 确定性端点：空数据不报错。
   const reminders = await page.request.get("/api/reminders");

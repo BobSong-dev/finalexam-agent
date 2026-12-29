@@ -1,4 +1,5 @@
 import "server-only";
+import { MIN_GRADED_ROUNDS } from "../learning/mastery";
 
 import type { WorkspaceState } from "../workspace-types";
 import { knowledgeKeysRelated, normalizeKnowledgeKey } from "../knowledge";
@@ -86,10 +87,10 @@ function examDeadlineRisk(
   const daysToExam = daysBetween(today, course.examDate);
   if (daysToExam < 0 || daysToExam > 30) return undefined;
   const practiceAttempts = state.assessmentAttempts.filter(
-    (attempt) => attempt.courseId === courseId,
+    (attempt) => attempt.courseId === courseId && attempt.graded > 0,
   ).length;
   const mastery = course.mastery;
-  const weakness = practiceAttempts < 2 ? 0.6 : 1 - mastery / 100;
+  const weakness = practiceAttempts < MIN_GRADED_ROUNDS ? 0.6 : 1 - mastery / 100;
   const score = clamp(
     Math.round(((30 - daysToExam) / 30) * 0.6 * 100 + weakness * 0.4 * 100),
     0,
@@ -105,16 +106,16 @@ function examDeadlineRisk(
     severity,
     score,
     title: `距考试还有 ${daysToExam} 天${
-      practiceAttempts < 2 ? "，且练习记录不足" : `，但掌握度仅 ${mastery}%`
+      practiceAttempts < MIN_GRADED_ROUNDS ? "，且练习记录不足" : `，课程掌握度 ${mastery}%`
     }`,
     reasons: [
       `距考试还有 ${daysToExam} 天`,
-      practiceAttempts < 2
+      practiceAttempts < MIN_GRADED_ROUNDS
         ? `练习记录不足（${practiceAttempts} 次），掌握度尚不可信`
         : `课程掌握度 ${mastery}%（${practiceAttempts} 次练习）`,
     ],
     metrics: { daysToExam, courseMastery: mastery, practiceAttempts },
-    suggestedAction: practiceAttempts < 2 ? "PRACTICE_FOCUS" : "RESCUE_PLAN",
+    suggestedAction: practiceAttempts < MIN_GRADED_ROUNDS ? "PRACTICE_FOCUS" : "RESCUE_PLAN",
   };
 }
 
@@ -206,7 +207,7 @@ function capacityOvercommittedRisk(
 /**
  * ── S4 HIGH_STAKES_UNPRACTICED ──────────────────────────────────────────
  * 高重要（importance≥4）考点中从未进入练习的部分占比；weight 为写入方
- * 已 clamp 到 [0.2,1] 的课程高频权重，此处再防御性 clamp 到 [0,1]。
+ * 已 clamp 到 [0.2,1] 的课程考点重要度权重，此处再防御性 clamp 到 [0,1]。
  */
 function highStakesUnpracticedRisk(state: WorkspaceState, courseId: string): StudyRisk | undefined {
   const course = state.courses.find((item) => item.id === courseId)!;
@@ -215,8 +216,9 @@ function highStakesUnpracticedRisk(state: WorkspaceState, courseId: string): Stu
   const practicedKeys = Object.values(bucket)
     .filter((record) => record.attempts > 0)
     .map((record) => record.key || normalizeKnowledgeKey(record.title));
+  const hidden = new Set(state.hiddenInsights);
   const highStakes = state.insights.filter(
-    (item) => item.courseId === courseId && item.importance >= 4,
+    (item) => item.courseId === courseId && item.importance >= 4 && !hidden.has(item.id),
   );
   if (highStakes.length < 3) return undefined;
   const bareCount = highStakes.filter((insight) => {
@@ -240,7 +242,7 @@ function highStakesUnpracticedRisk(state: WorkspaceState, courseId: string): Stu
     reasons: [
       `高重要考点（重要度≥4）共 ${highStakes.length} 个`,
       `其中 ${bareCount} 个从未出现在任何练习记录中`,
-      `课程高频权重 ${normalizedWeight.toFixed(2)}`,
+      `课程考点重要度权重 ${normalizedWeight.toFixed(2)}`,
     ],
     metrics: {
       highImportanceCount: highStakes.length,

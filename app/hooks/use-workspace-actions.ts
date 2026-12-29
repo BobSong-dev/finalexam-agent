@@ -164,7 +164,7 @@ export function useWorkspaceActions(input: ActionsInput) {
           throw new Error("课程综合响应不完整，请重试。 ");
         applyWorkspace(payload.workspace);
         onPracticeReset();
-        notify(`已综合 ${completed.length} 份资料：高频考点和练习题已更新。`);
+        notify(`已综合 ${completed.length} 份资料：考点和练习题已更新。`);
       } catch (error) {
         notify(`课程综合失败：${error instanceof Error ? error.message : "请稍后重试"}`);
       } finally {
@@ -188,7 +188,7 @@ export function useWorkspaceActions(input: ActionsInput) {
       const response = await fetch("/api/plan/generate", {
         method: "POST",
         headers: { ...JSON_HEADERS, ...requestHeaders() },
-        body: JSON.stringify({ background: aiReady }),
+        body: JSON.stringify({ background: aiReady, model: selectedModel }),
       });
       if (!response.ok && response.status !== 202)
         throw new Error(await responseError(response, "计划生成失败"));
@@ -209,7 +209,7 @@ export function useWorkspaceActions(input: ActionsInput) {
     } finally {
       setSavingPlan(false);
     }
-  }, [aiReady, applyWorkspace, notify, requestHeaders]);
+  }, [aiReady, applyWorkspace, notify, requestHeaders, selectedModel]);
 
   /** 把错过的任务重新排进计划。 */
   const rescheduleMissed = useCallback(async () => {
@@ -318,16 +318,28 @@ export function useWorkspaceActions(input: ActionsInput) {
         const response = await fetch(`/api/tasks/${encodeURIComponent(id)}`, {
           method: "PATCH",
           headers: JSON_HEADERS,
-          body: JSON.stringify({ completed }),
+          body: JSON.stringify({ completed, baseRevision: workspace?.revision ?? 0 }),
         });
         if (!response.ok) throw new Error(await responseError(response, "任务更新失败"));
-        applyWorkspace((await response.json()) as PublicWorkspaceState);
+        const result = (await response.json()) as
+          | PublicWorkspaceState
+          | { task: PublicWorkspaceState["tasks"][number]; revision: number; updatedAt: string };
+        if ("task" in result) {
+          if (workspace)
+            applyWorkspace({
+              ...workspace,
+              revision: result.revision,
+              updatedAt: result.updatedAt,
+              tasks: workspace.tasks.map((task) => (task.id === id ? result.task : task)),
+            });
+          else await loadWorkspace();
+        } else applyWorkspace(result);
         notify(completed ? "已保存任务完成状态。" : "已把任务重新标记为待完成。");
       } catch (error) {
         notify(`任务未能保存：${error instanceof Error ? error.message : "请稍后重试"}`);
       }
     },
-    [applyWorkspace, notify],
+    [workspace, applyWorkspace, loadWorkspace, notify],
   );
 
   const saveAvailability = useCallback(
@@ -434,17 +446,11 @@ export function useWorkspaceActions(input: ActionsInput) {
     async (file: File) => {
       setImporting(true);
       try {
-        const text = await file.text();
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(text) as unknown;
-        } catch {
-          throw new Error("这份文件不是有效的 JSON 备份。");
-        }
+        if (file.size > 64 * 1024 * 1024) throw new Error("导入文件过大（上限 64 MB）。");
         const response = await fetch("/api/workspace/import", {
           method: "POST",
           headers: JSON_HEADERS,
-          body: JSON.stringify(parsed),
+          body: file,
         });
         if (!response.ok) throw new Error(await responseError(response, "工作区导入失败"));
         const payload = (await response.json()) as {
@@ -454,6 +460,7 @@ export function useWorkspaceActions(input: ActionsInput) {
         if (!payload.workspace) throw new Error("导入响应不完整，请重试。 ");
         applyWorkspace(payload.workspace);
         onPracticeReset();
+        await loadWorkspace();
         notify(payload.notice || "工作区已导入。 ");
       } catch (error) {
         notify(`未能导入：${error instanceof Error ? error.message : "请稍后重试"}`);
@@ -461,7 +468,7 @@ export function useWorkspaceActions(input: ActionsInput) {
         setImporting(false);
       }
     },
-    [applyWorkspace, notify, onPracticeReset],
+    [applyWorkspace, notify, onPracticeReset, loadWorkspace],
   );
 
   const requestEmailOtp = useCallback(

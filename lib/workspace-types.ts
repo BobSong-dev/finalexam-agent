@@ -79,6 +79,8 @@ export interface AssessmentAttempt {
   sessionId?: string;
   questionIds: string[];
   answers: Record<string, string>;
+  /** 每轮按知识点汇总的实际掌握度变化。旧记录无此字段。 */
+  masteryChanges?: Array<{ key: string; before: number | null; after: number; score: number }>;
   /** 逐题快照（v2 起）；旧记录迁移时由当时的题目补齐。 */
   items: AssessmentAttemptItem[];
   correct: number;
@@ -92,10 +94,14 @@ export interface AssessmentAttempt {
 
 /** 服务端抽好的练习题集；提交时只对会话内题目判分。 */
 export interface PracticeSession {
+  questionVersion?: string;
+  sourceTask?: { id: string; identity: string };
   id: string;
   courseId: string;
   questionIds: string[];
   knowledgeKey?: string;
+  /** 创建会话的计划动作，便于提交后回写任务闭环。 */
+  intent?: import("./types").StudyTaskIntent;
   createdAt: string;
   expiresAt: string;
   consumedAt?: string;
@@ -231,6 +237,7 @@ export interface ReminderDelivery {
 
 /** F6：digest 发送幂等锚点（发送成功后才写入）。 */
 export interface DigestState {
+  reservation?: { id: string; expiresAt: number };
   lastDailyDigestDate?: string;
   lastWeeklyDigestWeek?: string;
 }
@@ -238,6 +245,7 @@ export interface DigestState {
 export const WORKSPACE_SCHEMA_VERSION = 5;
 
 export interface WorkspaceState {
+  revision?: number;
   version: typeof WORKSPACE_SCHEMA_VERSION;
   updatedAt: string;
   /** Where the currently persisted plan came from; surfaced honestly in the UI. */
@@ -298,20 +306,28 @@ export type PracticeReveal = {
   answer: string;
   explanation: string;
 };
-export type PublicWorkspaceState = Omit<
+export type PublicAttempt = Omit<AssessmentAttempt, "items" | "answers"> & {
+  items: Array<Omit<AssessmentAttemptItem, "answer"> & { answered?: boolean; answer?: string }>;
+};
+export type PublicWorkspaceState = Pick<
   WorkspaceState,
-  | "materials"
-  | "questions"
-  | "documentAnalyses"
-  | "courseSyntheses"
-  | "sharedMaterialRecords"
-  | "sharedReports"
-  | "unlockGrants"
-  | "auditLog"
-  | "otpChallenges"
-  | "planGenerationLease"
-  | "practiceSessions"
+  | "version"
+  | "updatedAt"
+  | "revision"
+  | "profile"
+  | "courses"
+  | "availability"
+  | "insights"
+  | "tasks"
+  | "missedTasks"
+  | "sharedMaterials"
+  | "ledger"
+  | "knowledgeMastery"
+  | "processingJobs"
+  | "processingErrors"
+  | "planSource"
 > & {
+  assessmentAttempts: PublicAttempt[];
   materials: PublicMaterial[];
   questions: PublicQuestion[];
   documentAnalyses: WorkspaceState["documentAnalyses"];

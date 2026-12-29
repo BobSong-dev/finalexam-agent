@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import type { DocumentAnalysis } from "@/lib/ai-types";
+import MathText from "./math-text";
 import ModalShell from "../modals/modal-shell";
 
 const CONFIDENCE_LABEL: Record<DocumentAnalysis["confidence"], string> = {
@@ -53,7 +54,9 @@ export default function AnalysisDetail({
 
       <section className="detail-block">
         <h3>摘要</h3>
-        <p>{analysis.summary}</p>
+        <p>
+          <MathText text={analysis.summary} />
+        </p>
       </section>
 
       <section className="detail-block">
@@ -67,15 +70,22 @@ export default function AnalysisDetail({
                 className={index === highlighted ? "detail-highlighted" : undefined}
               >
                 <div className="detail-list-head">
-                  <b>{point.title}</b>
+                  <b>
+                    <MathText text={point.title} />
+                  </b>
                   <span>
                     重要度 {point.importance}/5
                     {point.examLikelihood ? ` · 期末相关度 ${point.examLikelihood}/5` : ""}
                   </span>
                 </div>
-                {point.pitfalls ? <small>易错：{point.pitfalls}</small> : null}
+                {point.pitfalls ? (
+                  <small>
+                    易错：
+                    <MathText text={point.pitfalls} />
+                  </small>
+                ) : null}
                 <blockquote>
-                  {point.evidence.quote || "（无摘录）"}
+                  <MathText text={point.evidence.quote || "（无摘录）"} />
                   <cite>
                     {[point.evidence.label, point.evidence.location].filter(Boolean).join(" · ") ||
                       "来源位置待确认"}
@@ -99,7 +109,9 @@ export default function AnalysisDetail({
                   <b>{pattern.title}</b>
                   <span>{pattern.type}</span>
                 </div>
-                <p>{pattern.description}</p>
+                <p>
+                  <MathText text={pattern.description} />
+                </p>
                 <span className="source-link">
                   ⌁{" "}
                   {[pattern.evidence.label, pattern.evidence.location].filter(Boolean).join(" · ")}
@@ -115,7 +127,9 @@ export default function AnalysisDetail({
           <h3>建议的学习动作</h3>
           <ul className="detail-actions">
             {analysis.studyActions.map((action) => (
-              <li key={action}>{action}</li>
+              <li key={action}>
+                <MathText text={action} />
+              </li>
             ))}
           </ul>
         </section>
@@ -128,15 +142,28 @@ export default function AnalysisDetail({
             {analysis.generatedQuestions.map((question) => (
               <li key={question.id}>
                 <div className="detail-list-head">
-                  <b>{question.prompt}</b>
+                  <b>
+                    <MathText text={question.prompt} />
+                  </b>
                   <span>
                     {question.type}
                     {question.difficulty ? ` · 难度 ${question.difficulty}/5` : ""}
                   </span>
                 </div>
-                {question.choices.length > 0 && <small>{question.choices.join("　")}</small>}
-                <small>答案：{question.answer}</small>
-                {question.explanation ? <small>{question.explanation}</small> : null}
+                {question.choices.length > 0 && (
+                  <small>
+                    <MathText text={question.choices.join("　")} />
+                  </small>
+                )}
+                <small>
+                  答案：
+                  <MathText text={question.answer} />
+                </small>
+                {question.explanation ? (
+                  <small>
+                    <MathText text={question.explanation} />
+                  </small>
+                ) : null}
               </li>
             ))}
           </ul>

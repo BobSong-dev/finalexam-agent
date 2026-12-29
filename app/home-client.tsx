@@ -1,13 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { AiStatus } from "@/lib/ai-types";
+import type { AiStatus, DocumentAnalysis } from "@/lib/ai-types";
 import type { Course, Material } from "@/lib/types";
 import type { PublicWorkspaceState } from "@/lib/workspace-types";
 import { LoadingState, Onboarding, WorkspaceError } from "./components/app-state-cards";
 import ModalHost from "./components/modal-host";
 import AnalysisDetail from "./components/analysis-detail";
 import Sidebar from "./components/sidebar";
+import WorkspaceIcon from "./components/workspace-icon";
 import { courseAiRecordFor } from "./course-ai-record";
 import { useAiSession } from "./hooks/use-ai-session";
 import { useAppModals } from "./hooks/use-app-modals";
@@ -17,7 +18,7 @@ import { useWorkspaceActions } from "./hooks/use-workspace-actions";
 import { useWorkspaceSelection } from "./hooks/use-workspace-selection";
 import { useStudyRisks } from "./hooks/use-study-risks";
 import { SOURCE_FOCUS_EVENT, type SourceFocusDetail } from "./source-focus";
-import { courseById, initials } from "./ui-helpers";
+import { courseById, initials, formatExamDate, formatWeekday } from "./ui-helpers";
 import type { View } from "./ui-types";
 import ViewRouter from "./views/view-router";
 
@@ -28,6 +29,7 @@ interface HomeClientProps {
   initialAiStatus: AiStatus;
   initialView: View;
   initialCourseId: string;
+  communityEnabled: boolean;
 }
 
 export default function HomeClient({
@@ -37,6 +39,7 @@ export default function HomeClient({
   initialAiStatus,
   initialView,
   initialCourseId,
+  communityEnabled,
 }: HomeClientProps) {
   const { workspace, workspaceLoading, workspaceError, applyWorkspace, loadWorkspace } =
     useWorkspace(initialWorkspace, initialWorkspaceError);
@@ -59,8 +62,33 @@ export default function HomeClient({
   const notify = useCallback((message: string) => {
     setToast(message);
     window.clearTimeout(toastTimer.current);
-    window.setTimeout(() => setToast(""), 4500);
+    toastTimer.current = window.setTimeout(() => setToast(""), 4500);
   }, []);
+
+  const [detailAnalysis, setDetailAnalysis] = useState<{
+    material: Material;
+    analysis: DocumentAnalysis;
+  } | null>(null);
+  useEffect(() => {
+    if (!detailMaterial) return;
+    const controller = new AbortController();
+    void (async () => {
+      const response = await fetch(
+        "/api/materials/" + encodeURIComponent(detailMaterial.id) + "?detail=1",
+        { cache: "no-store", signal: controller.signal },
+      );
+      const data = (await response.json()) as { analysis?: DocumentAnalysis };
+      if (!response.ok || !data.analysis) throw new Error();
+      if (!controller.signal.aborted)
+        setDetailAnalysis({ material: detailMaterial, analysis: data.analysis });
+    })().catch(() => {
+      if (!controller.signal.aborted) {
+        notify("暂时无法读取分析详情，请重试。");
+        setDetailMaterial(null);
+      }
+    });
+    return () => controller.abort();
+  }, [detailMaterial, notify]);
 
   // F6 深链：Tutor citation 点击 → 资料分析视图 + 打开对应资料详情。
   useEffect(() => {
@@ -81,7 +109,12 @@ export default function HomeClient({
   }, [workspace?.materials, selection, notify]);
 
   const ai = useAiSession(initialAiStatus);
-  const practice = usePractice(notify, applyWorkspace);
+  const practice = usePractice(
+    notify,
+    applyWorkspace,
+    selection.selectedCourseId,
+    workspace?.questions,
+  );
   const modals = useAppModals(workspace, notify);
 
   // 会话配置草稿跟随已保存的会话值（保存/清除后由 hook 触发）。
@@ -110,7 +143,6 @@ export default function HomeClient({
     ensureAiReady,
     onPracticeReset: practice.clearSession,
   });
-
   const selectedCourse = courseById(selection.selectedCourseId, courseList) ?? courseList[0];
   const activeCourseId = selectedCourse?.id;
   const materials = activeCourseId
@@ -131,7 +163,6 @@ export default function HomeClient({
   const courseQuestions = activeCourseId
     ? (workspace?.questions.filter((question) => question.courseId === activeCourseId) ?? [])
     : [];
-  const tasks = workspace?.tasks ?? [];
   const availability = workspace?.availability ?? [];
   const analyzingId =
     actions.workingMaterialId ||
@@ -149,11 +180,6 @@ export default function HomeClient({
     synthesizingId,
   );
   const today = availability[0]?.date ?? initialToday;
-  const todayTasks = tasks.filter((task) => task.date === today);
-  const plannedMinutes = todayTasks.reduce((total, task) => total + task.duration, 0);
-  const completedMinutes = todayTasks
-    .filter((task) => task.status === "已完成")
-    .reduce((total, task) => total + task.duration, 0);
   const riskReport = useStudyRisks(workspace?.updatedAt);
   const profile = workspace?.profile;
 
@@ -163,6 +189,7 @@ export default function HomeClient({
   }, [ai, modals]);
 
   const selectCourse = (courseId: string) => {
+    if (courseId === activeCourseId) return;
     selection.setSelectedCourseId(courseId);
     practice.clearSession();
     setPracticeKnowledge("");
@@ -177,6 +204,12 @@ export default function HomeClient({
     [applyWorkspace, selection],
   );
 
+  const confirmRestore = (file: File) =>
+    modals.confirmThenRun(
+      "从备份恢复工作区",
+      "这会用备份文件整份替换当前课程、资料、分析与练习记录。导入前会自动另存一份当前数据，但请确认你选择的是正确的备份。",
+      () => actions.importWorkspace(file),
+    );
   const hasCourse = courseList.length > 0 && Boolean(selectedCourse);
   const body = !hasCourse ? (
     workspaceLoading ? (
@@ -184,7 +217,12 @@ export default function HomeClient({
     ) : workspaceError ? (
       <WorkspaceError message={workspaceError} onRetry={() => void loadWorkspace()} />
     ) : (
-      <Onboarding onCreate={modals.openNewCourse} />
+      <Onboarding
+        aiReady={ai.aiReady}
+        onCreate={modals.openNewCourse}
+        onRestore={confirmRestore}
+        importing={actions.importing}
+      />
     )
   ) : (
     selectedCourse && (
@@ -194,9 +232,8 @@ export default function HomeClient({
         selectedCourse={selectedCourse}
         courseList={courseList}
         today={today}
-        todayTasks={todayTasks}
-        plannedMinutes={plannedMinutes}
-        completedMinutes={completedMinutes}
+        aiReady={ai.aiReady}
+        onRefresh={() => void loadWorkspace()}
         risks={riskReport.risks}
         insights={insights}
         courseQuestions={courseQuestions}
@@ -240,23 +277,34 @@ export default function HomeClient({
         {...(modals.modalOpen ? { inert: true, "aria-hidden": true } : {})}
       >
         <Sidebar
-          profile={profile}
+          onCourse={(id) => {
+            if (id !== activeCourseId) {
+              selection.setSelectedCourseId(id);
+              practice.clearSession();
+              setPracticeKnowledge("");
+            }
+            selection.navigate("资料分析", id);
+          }}
           courseList={courseList}
           activeView={selection.activeView}
           workspaceLoading={workspaceLoading}
           onNavigate={selection.navigate}
           onRefresh={() => void loadWorkspace()}
-          onOpenAiSettings={openAiSettings}
+          communityEnabled={communityEnabled}
         />
 
         <section className="workspace">
           <header className="topbar">
             <div>
-              <p className="eyebrow">{today}</p>
+              <time dateTime={today}>
+                {formatExamDate(today)} · {formatWeekday(today)}
+              </time>
               <h1>
-                {selection.activeView === "总览"
-                  ? "今天，先把最重要的事做完。"
-                  : selection.activeView}
+                {!hasCourse
+                  ? "我的复习空间"
+                  : selection.activeView === "总览"
+                    ? "今天的复习重点"
+                    : selection.activeView}
               </h1>
             </div>
             <div className="top-actions">
@@ -265,15 +313,18 @@ export default function HomeClient({
                 onClick={openAiSettings}
                 aria-label="打开 AI 设置"
               >
-                <span aria-hidden="true">✦</span> AI 设置
+                <WorkspaceIcon name="ai" size={18} /> AI 设置
               </button>
               <button
                 className="profile-button"
-                onClick={modals.openProfile}
+                onClick={() => {
+                  modals.openProfile();
+                  void loadWorkspace();
+                }}
                 aria-label="打开个人资料设置"
               >
                 <span aria-hidden="true">{initials(profile?.displayName || "我")}</span>
-                {profile?.displayName || "本地学习者"}
+                <b>{profile?.displayName || "本地学习者"}</b>
               </button>
             </div>
           </header>
@@ -293,17 +344,20 @@ export default function HomeClient({
         </div>
       )}
 
-      {detailMaterial && workspace?.documentAnalyses[detailMaterial.id] && (
-        <AnalysisDetail
-          title={detailMaterial.name}
-          analysis={workspace.documentAnalyses[detailMaterial.id]!}
-          highlight={sourceHighlight}
-          onClose={() => {
-            setDetailMaterial(null);
-            setSourceHighlight(undefined);
-          }}
-        />
-      )}
+      {detailMaterial &&
+        detailAnalysis?.material === detailMaterial &&
+        workspace?.documentAnalyses[detailMaterial.id] && (
+          <AnalysisDetail
+            title={detailMaterial.name}
+            analysis={detailAnalysis.analysis}
+            highlight={sourceHighlight}
+            onClose={() => {
+              setDetailMaterial(null);
+              setDetailAnalysis(null);
+              setSourceHighlight(undefined);
+            }}
+          />
+        )}
 
       <ModalHost
         profile={profile}
@@ -319,13 +373,7 @@ export default function HomeClient({
         }
         onSaveProfile={() => void actions.saveProfile(modals.profileDraft)}
         onExport={actions.exportWorkspace}
-        onImport={(file) =>
-          modals.confirmThenRun(
-            "从备份恢复工作区",
-            "这会用备份文件整份替换当前课程、资料、分析与练习记录。导入前会自动另存一份当前数据，但请确认你选择的是正确的备份。",
-            () => actions.importWorkspace(file),
-          )
-        }
+        onImport={confirmRestore}
         importing={actions.importing}
         onOtpEmailChange={modals.setOtpEmail}
         onOtpCodeChange={modals.setOtpCode}

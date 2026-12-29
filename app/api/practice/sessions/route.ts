@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { withRoute } from "@/lib/route-kit";
 import { createPracticeSession } from "@/lib/workspace-store";
-import type { PublicQuestion } from "@/lib/workspace-types";
-import type { Question } from "@/lib/types";
+import { toPublicQuestion } from "@/lib/store/projection";
+import type { StudyTaskIntent } from "@/lib/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,7 +21,13 @@ export const POST = withRoute(
     const body: unknown = await request.json().catch(() => undefined);
     if (!body || typeof body !== "object" || Array.isArray(body))
       return NextResponse.json({ error: "请求必须是 JSON 对象。" }, { status: 400 });
-    const payload = body as { courseId?: unknown; knowledge?: unknown; size?: unknown };
+    const payload = body as {
+      courseId?: unknown;
+      knowledge?: unknown;
+      taskId?: unknown;
+      size?: unknown;
+      intent?: unknown;
+    };
     if (typeof payload.courseId !== "string" || !payload.courseId.trim())
       return NextResponse.json({ error: "courseId 为必填项。" }, { status: 400 });
     if (
@@ -33,6 +39,14 @@ export const POST = withRoute(
         { status: 400 },
       );
     if (
+      payload.taskId !== undefined &&
+      (typeof payload.taskId !== "string" || !payload.taskId || payload.taskId.length > 256)
+    )
+      return NextResponse.json({ error: "taskId 无效。" }, { status: 400 });
+    const intents: StudyTaskIntent[] = ["learn", "review", "practice", "mock", "rescue"];
+    if (payload.intent !== undefined && !intents.includes(payload.intent as StudyTaskIntent))
+      return NextResponse.json({ error: "intent 无效。" }, { status: 400 });
+    if (
       payload.size !== undefined &&
       (typeof payload.size !== "number" ||
         !Number.isInteger(payload.size) ||
@@ -42,22 +56,20 @@ export const POST = withRoute(
       return NextResponse.json({ error: "size 必须是 1–25 的整数。" }, { status: 400 });
     const { session, questions } = await createPracticeSession({
       courseId: payload.courseId.trim(),
+      ...(typeof payload.taskId === "string" ? { taskId: payload.taskId } : {}),
       ...(typeof payload.knowledge === "string" ? { knowledge: payload.knowledge } : {}),
       ...(typeof payload.size === "number" ? { size: payload.size } : {}),
+      ...(typeof payload.intent === "string" ? { intent: payload.intent as StudyTaskIntent } : {}),
     });
     return NextResponse.json(
       {
         sessionId: session.id,
         expiresAt: session.expiresAt,
         knowledgeKey: session.knowledgeKey ?? null,
+        intent: session.intent ?? null,
         questions: questions.map(toPublicQuestion),
       },
       { status: 201, headers: { "Cache-Control": "no-store" } },
     );
   },
 );
-
-function toPublicQuestion(question: Question): PublicQuestion {
-  const { answer: _answer, explanation: _explanation, ...publicQuestion } = question;
-  return publicQuestion;
-}

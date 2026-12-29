@@ -1,7 +1,6 @@
 import "server-only";
 
-import { insightImportance } from "../plan-engine";
-import { clamp } from "./core";
+export { refreshCourseWeights } from "../learning/insights";
 import type { WorkspaceState } from "../workspace-types";
 
 /**
@@ -75,19 +74,4 @@ export function invalidateCourseSynthesis(state: WorkspaceState, courseId: strin
   state.questions = state.questions.filter((item) => !item.id.startsWith(`synthesis-${courseId}-`));
   // 综合内容在此销毁：其上的用户忽略与答案修正随内容一同失效。
   purgeSynthesisScopedUserOverrides(state, courseId);
-}
-
-export function refreshCourseWeights(state: WorkspaceState, courseId: string): void {
-  const course = state.courses.find((item) => item.id === courseId);
-  if (!course) return;
-  const insights = state.insights.filter((item) => item.courseId === courseId);
-  if (!insights.length) {
-    course.highFrequencyWeight = 0.5;
-    return;
-  }
-  course.highFrequencyWeight = clamp(
-    insights.reduce((sum, item) => sum + insightImportance(item), 0) / (insights.length * 5),
-    0.2,
-    1,
-  );
 }

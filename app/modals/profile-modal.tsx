@@ -217,9 +217,10 @@ export default function ProfileModal({
       </p>
       {profile?.aiUsage && profile.aiUsage.requests > 0 && (
         <p className="session-note">
-          本机已累计 AI {profile.aiUsage.requests} 次请求，约{" "}
+          本机已收到 {profile.aiUsage.requests} 次模型响应，约{" "}
           {profile.aiUsage.inputTokens + profile.aiUsage.outputTokens} tokens（输入{" "}
-          {profile.aiUsage.inputTokens} / 输出 {profile.aiUsage.outputTokens}）。
+          {profile.aiUsage.inputTokens} / 输出 {profile.aiUsage.outputTokens}
+          ）。含解析失败的响应，用量以服务商账单为准。
         </p>
       )}
     </ModalShell>

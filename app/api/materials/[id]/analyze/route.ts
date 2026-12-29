@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { recordUsage } from "@/lib/ai-usage";
 import {
   AiAnalysisError,
   analyzeDocument,
@@ -122,7 +123,8 @@ export async function POST(
     }
 
     releaseCapacity = aiPool().tryAcquire();
-    const { analysis, usage } = await analyzeDocument({
+    const { analysis } = await analyzeDocument({
+      onUsage: recordUsage,
       file: {
         name: material.name,
         size: byteSize,
@@ -134,7 +136,7 @@ export async function POST(
       apiKey,
       baseURL,
     });
-    const workspace = await saveDocumentAnalysis(id, analysis, analysisRunId, usage);
+    const workspace = await saveDocumentAnalysis(id, analysis, analysisRunId);
     analysisRunId = undefined;
     return NextResponse.json(
       { provider: "openai", model, analysis, workspace: toPublicWorkspace(workspace) },

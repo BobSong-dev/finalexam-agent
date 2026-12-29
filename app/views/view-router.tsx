@@ -1,7 +1,10 @@
 "use client";
 
+import { useMemo } from "react";
+import type { StudyAction } from "@/lib/learning/today";
+import { createMasteryReader } from "@/lib/learning/mastery";
 import dynamic from "next/dynamic";
-import type { Course, Material } from "@/lib/types";
+import type { Course, Material, StudyTaskIntent } from "@/lib/types";
 import type { PublicWorkspaceState } from "@/lib/workspace-types";
 import { DeferredViewLoading } from "../components/app-state-cards";
 import type { CourseAiRecord, View } from "../ui-types";
@@ -28,9 +31,8 @@ export interface ViewRouterProps {
   selectedCourse: Course;
   courseList: Course[];
   today: string;
-  todayTasks: PublicWorkspaceState["tasks"];
-  plannedMinutes: number;
-  completedMinutes: number;
+  aiReady: boolean;
+  onRefresh: () => void;
   risks: RiskItem[];
   insights: PublicWorkspaceState["insights"];
   courseQuestions: PublicWorkspaceState["questions"];
@@ -57,21 +59,55 @@ export interface ViewRouterProps {
 export default function ViewRouter(props: ViewRouterProps) {
   const { activeView, workspace, selectedCourse, courseList, practice, actions } = props;
 
-  if (activeView === "总览") {
+  const mastery = useMemo(
+    () => createMasteryReader(workspace, props.today),
+    [workspace, props.today],
+  );
+  const planning =
+    actions.savingPlan || !!workspace?.processingJobs?.some((job) => job.type === "plan");
+  function openPractice(
+    courseId: string,
+    knowledge?: string,
+    intent?: StudyTaskIntent,
+    taskId?: string,
+  ) {
+    if (courseId !== selectedCourse.id) props.onSelectCourse(courseId);
+    props.setPracticeKnowledge(knowledge ?? "");
+    void practice.start(courseId, knowledge, { intent, taskId });
+    props.navigate("练习测验", courseId);
+  }
+  function startStudy({ courseId, topic, task, canPractice }: StudyAction) {
+    if (!canPractice) {
+      if (courseId !== selectedCourse.id) props.onSelectCourse(courseId);
+      props.navigate("资料分析", courseId);
+      return;
+    }
+    // 只有计划页也可发起练习的任务才自动回写完成状态。
+    const linked = task?.type === "练习" || task?.type === "回顾";
+    openPractice(
+      courseId,
+      topic || undefined,
+      task?.intent ??
+        (task
+          ? ({ 练习: "practice", 回顾: "review", 模拟: "mock", 复习: "learn" } as const)[task.type]
+          : "review"),
+      linked ? task.id : undefined,
+    );
+  }
+  if (activeView === "总览" && workspace) {
     return (
       <Overview
-        courseList={courseList}
-        tasks={props.todayTasks}
-        plannedMinutes={props.plannedMinutes}
-        completedMinutes={props.completedMinutes}
+        mastery={mastery}
+        workspace={workspace}
+        aiReady={props.aiReady}
+        onStart={startStudy}
+        onRefresh={props.onRefresh}
         risks={props.risks}
-        insights={props.insights}
         today={props.today}
-        missedCount={workspace?.missedTasks.length ?? 0}
         onComplete={(id, completed) => void actions.completeTask(id, completed)}
         onNavigate={props.navigate}
         onRegenerate={() => void actions.regeneratePlan()}
-        isRegenerating={actions.savingPlan}
+        isRegenerating={planning}
       />
     );
   }
@@ -79,6 +115,7 @@ export default function ViewRouter(props: ViewRouterProps) {
   if (activeView === "学习计划") {
     return (
       <PlanView
+        mastery={mastery}
         tasks={workspace?.tasks ?? []}
         courseList={courseList}
         availability={workspace?.availability ?? []}
@@ -86,14 +123,15 @@ export default function ViewRouter(props: ViewRouterProps) {
         missedTasks={workspace?.missedTasks ?? []}
         today={props.today}
         onComplete={(id, completed) => void actions.completeTask(id, completed)}
-        onOpenPractice={(courseId, knowledge) => {
-          props.setPracticeKnowledge(knowledge ?? "");
-          void practice.start(courseId, knowledge);
-          props.navigate("练习测验", courseId);
+        questions={workspace?.questions ?? []}
+        onMaterials={(id) => {
+          props.onSelectCourse(id);
+          props.navigate("资料分析", id);
         }}
+        onOpenPractice={openPractice}
         onRegenerate={() => void actions.regeneratePlan()}
         onRescheduleMissed={() => void actions.rescheduleMissed()}
-        isRegenerating={actions.savingPlan}
+        isRegenerating={planning}
         onSaveAvailability={actions.saveAvailability}
         savingAvailability={actions.savingAvailability}
       />
@@ -103,6 +141,8 @@ export default function ViewRouter(props: ViewRouterProps) {
   if (activeView === "资料分析") {
     return (
       <AnalysisView
+        timeZone={workspace?.profile.timezone ?? "Asia/Shanghai"}
+        mastery={mastery}
         selectedCourse={selectedCourse}
         courseList={courseList}
         materials={props.visibleMaterials}
@@ -130,11 +170,16 @@ export default function ViewRouter(props: ViewRouterProps) {
   if (activeView === "练习测验") {
     return (
       <PracticeView
+        onMaterials={() => props.navigate("资料分析", selectedCourse.id)}
+        mastery={mastery}
         selectedCourse={selectedCourse}
         courseList={courseList}
         questions={practice.questions}
         availableCount={props.courseQuestions.length}
-        knowledgeFocus={props.practiceKnowledge}
+        timeZone={workspace?.profile.timezone ?? "Asia/Shanghai"}
+        knowledgeFocus={
+          practice.session ? (practice.session.knowledge ?? "") : props.practiceKnowledge
+        }
         loading={practice.loading}
         insights={props.insights}
         knowledgeMastery={workspace?.knowledgeMastery[selectedCourse.id] ?? {}}
@@ -162,7 +207,8 @@ export default function ViewRouter(props: ViewRouterProps) {
         onCorrectAnswer={(id, answer) => void actions.overrideQuestionAnswer(id, answer)}
         onRatingChange={practice.setRating}
         onSubmit={() => void practice.submit()}
-        onReset={() => void practice.start(selectedCourse.id, props.practiceKnowledge || undefined)}
+        onDiscard={practice.discard}
+        onReset={() => void practice.start(selectedCourse.id, practice.session?.knowledge)}
       />
     );
   }

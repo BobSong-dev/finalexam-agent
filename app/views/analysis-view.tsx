@@ -2,13 +2,19 @@
 
 import type { DocumentAnalysis, ProcessingFailure } from "@/lib/ai-types";
 import type { Course, Insight, Material } from "@/lib/types";
+import type { MasteryReader } from "@/lib/learning/mastery";
+import MasteryDetails from "../components/mastery-details";
 import InsightCard from "../components/insight-card";
 import MaterialCard from "../components/material-card";
 import UploadZone from "../components/upload-zone";
 import type { AnalysisAttempt, AnalysisStartStatus, CourseAiRecord } from "../ui-types";
 import { formatExamDate, initials } from "../ui-helpers";
 
+import MathText from "../components/math-text";
+
 type AnalysisViewProps = {
+  timeZone: string;
+  mastery: MasteryReader;
   selectedCourse: Course;
   courseList: Course[];
   materials: Material[];
@@ -57,10 +63,10 @@ export default function AnalysisView(props: AnalysisViewProps) {
   } = props;
   const analysisIds = new Set(Object.keys(analyses ?? {}));
   const isWorking = aiRecord?.status === "analyzing" || aiRecord?.status === "synthesizing";
-  const analyzedCount = materials.filter((material) => material.status === "已分析").length;
+  const analyzedCount = materials.filter((material) => analysisIds.has(material.id)).length;
   const relevantErrors = (processingErrors ?? []).filter(
     (item) =>
-      item.type !== "analyze" || materials.some((material) => material.id === item.targetId),
+      item.type === "plan" || (item.type === "synthesize" && item.targetId === selectedCourse.id),
   );
 
   return (
@@ -93,14 +99,14 @@ export default function AnalysisView(props: AnalysisViewProps) {
 
       <div className="page-heading">
         <div>
-          <p className="eyebrow">MATERIAL INTELLIGENCE</p>
           <h2>从资料里找到真正重要的内容</h2>
           <p>文件先保存在本地工作区，再由 AI 提取可追溯考点与练习。</p>
         </div>
         <div className="analysis-heading-actions">
           <button
             className="outline"
-            disabled={isWorking}
+            disabled={isWorking || !analyzedCount}
+            title={!analyzedCount ? "请先完成一份资料的分析" : undefined}
             onClick={() => onSynthesize(selectedCourse)}
           >
             ✦{" "}
@@ -108,7 +114,7 @@ export default function AnalysisView(props: AnalysisViewProps) {
               ? "正在综合…"
               : analyzedCount
                 ? `综合 ${analyzedCount} 份资料`
-                : "综合本课程资料"}
+                : "请先分析资料"}
           </button>
           <button className="outline" onClick={onAddCourse}>
             ＋ 新增课程
@@ -121,6 +127,7 @@ export default function AnalysisView(props: AnalysisViewProps) {
           <p>我的课程</p>
           {courseList.map((course) => (
             <button
+              aria-pressed={course.id === selectedCourse.id}
               className={course.id === selectedCourse.id ? "selected" : ""}
               onClick={() => onSelectCourse(course.id)}
               key={course.id}
@@ -132,7 +139,11 @@ export default function AnalysisView(props: AnalysisViewProps) {
                   {course.code} · {course.teacher}
                 </small>
               </div>
-              <i>{course.mastery}%</i>
+              <i>
+                {props.mastery(course.id).mastery === null
+                  ? "—"
+                  : props.mastery(course.id).mastery + "%"}
+              </i>
             </button>
           ))}
         </aside>
@@ -153,7 +164,10 @@ export default function AnalysisView(props: AnalysisViewProps) {
             </div>
             <div className="course-header-actions">
               <strong>
-                {selectedCourse.mastery}%<small>当前掌握度</small>
+                {props.mastery(selectedCourse.id).mastery === null
+                  ? "—"
+                  : props.mastery(selectedCourse.id).mastery + "%"}
+                <small>当前掌握度</small>
               </strong>
               <button
                 className="text-button"
@@ -172,6 +186,7 @@ export default function AnalysisView(props: AnalysisViewProps) {
             </div>
           </section>
 
+          <MasteryDetails value={props.mastery(selectedCourse.id)} title="课程依据" />
           <UploadZone
             key={selectedCourse.id}
             course={selectedCourse}
@@ -195,18 +210,30 @@ export default function AnalysisView(props: AnalysisViewProps) {
                           ? "需留意"
                           : "已就绪"}
                   </p>
-                  <h3>{aiRecord.synthesized ? "已生成课程级复习依据" : "已保留资料分析结果"}</h3>
+                  <h3>
+                    {isWorking
+                      ? "正在处理课程资料"
+                      : aiRecord.status === "error"
+                        ? "资料已保存，分析未完成"
+                        : aiRecord.synthesized
+                          ? "已生成课程级复习依据"
+                          : "已保留资料分析结果"}
+                  </h3>
                 </div>
                 <small>
                   {aiRecord.provider} · {aiRecord.model}
                   <b>{aiRecord.documentCount} 份资料</b>
                 </small>
               </div>
-              <p className="analysis-agent-summary">{aiRecord.summary}</p>
+              <p className="analysis-agent-summary">
+                <MathText text={aiRecord.summary} />
+              </p>
               {aiRecord.studyActions.length > 0 && (
                 <div className="analysis-actions">
                   {aiRecord.studyActions.slice(0, 3).map((action) => (
-                    <span key={action}>{action}</span>
+                    <span key={action}>
+                      <MathText text={action} />
+                    </span>
                   ))}
                 </div>
               )}
@@ -233,7 +260,9 @@ export default function AnalysisView(props: AnalysisViewProps) {
                   >
                     <b>{pattern.title}</b>
                     <span>{pattern.type}</span>
-                    <p>{pattern.description}</p>
+                    <p>
+                      <MathText text={pattern.description} />
+                    </p>
                     <small>
                       ⌁ {pattern.evidence.label} · {pattern.evidence.location}
                     </small>
@@ -247,11 +276,15 @@ export default function AnalysisView(props: AnalysisViewProps) {
             <div className="section-heading">
               <div>
                 <p className="eyebrow">EVIDENCE-BASED INSIGHTS</p>
-                <h2>高频与薄弱考点</h2>
+                <h2>复习考点</h2>
               </div>
               <span>
                 {insights.length} 个已识别 ·{" "}
-                {insightsAreSynthesized ? "跨资料综合" : "单份资料信号"}
+                {insightsAreSynthesized
+                  ? analyzedCount > 1
+                    ? "跨资料综合"
+                    : "单份资料综合"
+                  : "按资料展示"}
               </span>
             </div>
             <div className="insight-list">
@@ -259,6 +292,7 @@ export default function AnalysisView(props: AnalysisViewProps) {
                 insights.map((item) => (
                   <InsightCard
                     insight={item}
+                    mastery={props.mastery(item.courseId, item.title)}
                     key={item.id}
                     onToggleHidden={() => onToggleInsight(item.id, true)}
                   />
@@ -284,6 +318,7 @@ export default function AnalysisView(props: AnalysisViewProps) {
                   <MaterialCard
                     key={material.id}
                     material={material}
+                    timeZone={props.timeZone}
                     busy={isWorking}
                     onDownload={onDownloadMaterial}
                     onRetry={(id) => void onRetryAnalysis(id)}

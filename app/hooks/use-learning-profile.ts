@@ -1,4 +1,5 @@
 "use client";
+import { sessionAiHeaders } from "./use-ai-session";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -89,7 +90,10 @@ export function useLearningProfile(workspaceUpdatedAt?: string) {
     if (generating) return;
     setGenerating(true);
     try {
-      const response = await fetch("/api/profile/learning", { method: "POST" });
+      const response = await fetch("/api/profile/learning", {
+        method: "POST",
+        headers: sessionAiHeaders(),
+      });
       if (response.status === 401) {
         setStatus("unavailable");
         return;

@@ -26,6 +26,8 @@ test("proxy matcher 放行 /api/materials 上传端点，避免请求体被 1mb 
   // 大文件上传会变成一个误导性的 400「multipart 内容无效」。
   assert.equal(matches("/api/materials"), false);
   assert.equal(matches("/api/materials/"), false);
+  assert.equal(matches("/api/workspace/import"), false);
+  assert.equal(matches("/api/workspace/import/"), false);
 });
 
 test("proxy matcher 继续覆盖其余页面与 API（CSP nonce 依赖它）", () => {

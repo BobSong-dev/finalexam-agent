@@ -450,7 +450,8 @@ function deriveReviewBurden(state: WorkspaceState, today: string): ReviewBurdenS
   let dueSoonCount = 0;
   for (const course of state.courses) {
     for (const record of Object.values(state.knowledgeMastery[course.id] ?? {})) {
-      if (!record.due || !isDateOnly(record.due) || record.attempts === 0) continue;
+      if (!record.due || !isDateOnly(record.due) || (!record.attempts && !record.rescheduled))
+        continue;
       if (record.due <= today) overdueCount += 1;
       else if (record.due <= soonEnd) dueSoonCount += 1;
     }

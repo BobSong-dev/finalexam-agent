@@ -24,7 +24,7 @@ export function courseAiRecordFor(
     return {
       ...base,
       status: "synthesizing",
-      summary: "正在综合本课程已分析资料，生成高频考点与练习题…",
+      summary: "正在综合本课程已分析资料，生成考点与练习题…",
       warnings: [],
       studyActions: [],
       questionPatterns: analyses.flatMap((analysis) => analysis.questionPatterns).slice(0, 4),
@@ -54,7 +54,7 @@ export function courseAiRecordFor(
     };
   }
   if (analyses.length) {
-    const latest = analyses[analyses.length - 1]!;
+    const latest = analyses[0]!;
     return {
       ...base,
       status: "ready",
@@ -69,8 +69,8 @@ export function courseAiRecordFor(
     return {
       ...base,
       status: "error",
-      summary: failedMaterial.error || "有资料未完成 AI 分析，可在资料卡上重试。",
-      warnings: [failedMaterial.error || `${failedMaterial.name} 分析未完成`],
+      summary: "请在下方课程资料中查看原因并重试。",
+      warnings: [],
       studyActions: [],
       questionPatterns: [],
       synthesized: false,

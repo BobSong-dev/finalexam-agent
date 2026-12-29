@@ -9,6 +9,22 @@ export const SESSION_API_KEY = "finale-agent.openai-api-key";
 export const SESSION_BASE_URL = "finale-agent.openai-base-url";
 export const SESSION_MODEL = "finale-agent.ai-model";
 
+/** Read at dispatch time so even a mounted panel uses the latest session settings. */
+export function sessionAiHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {};
+  try {
+    const key = window.sessionStorage.getItem(SESSION_API_KEY)?.trim();
+    const base = window.sessionStorage.getItem(SESSION_BASE_URL)?.trim();
+    const model = window.sessionStorage.getItem(SESSION_MODEL)?.trim();
+    if (key) headers["X-OpenAI-API-Key"] = key;
+    if (base) headers["X-OpenAI-Base-URL"] = base;
+    if (model) headers["X-OpenAI-Model"] = model;
+  } catch {
+    /* session storage disabled */
+  }
+  return headers;
+}
+
 const fallbackAiStatus: AiStatus = {
   configured: false,
   source: "none",
@@ -62,12 +78,7 @@ export function useAiSession(initialStatus: AiStatus) {
     sessionBaseUrl && aiStatus && !aiStatus.customBaseUrlAllowed,
   );
 
-  const requestHeaders = useCallback((): Record<string, string> => {
-    const headers: Record<string, string> = {};
-    if (sessionApiKey.trim()) headers["X-OpenAI-API-Key"] = sessionApiKey.trim();
-    if (sessionBaseUrl.trim()) headers["X-OpenAI-Base-URL"] = sessionBaseUrl.trim();
-    return headers;
-  }, [sessionApiKey, sessionBaseUrl]);
+  const requestHeaders = sessionAiHeaders;
 
   const saveSessionConfig = useCallback((apiKey: string, baseUrl: string) => {
     writeSessionSetting(SESSION_API_KEY, apiKey.trim());

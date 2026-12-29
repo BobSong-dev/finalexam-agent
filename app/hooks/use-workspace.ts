@@ -22,24 +22,55 @@ export function useWorkspace(initialWorkspace: PublicWorkspaceState | null, init
   const ticksSinceReload = useRef(0);
 
   const applyWorkspace = useCallback((next: PublicWorkspaceState) => {
-    setWorkspace(next);
+    setWorkspace((current) => ((current?.revision ?? 0) > (next.revision ?? 0) ? current : next));
     setWorkspaceError("");
   }, []);
 
+  const refreshRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => refreshRequest.current?.abort(), []);
   const loadWorkspace = useCallback(async () => {
+    refreshRequest.current?.abort();
+    const controller = new AbortController();
+    refreshRequest.current = controller;
     setWorkspaceLoading(true);
     try {
-      const response = await fetch("/api/workspace", { cache: "no-store" });
+      const response = await fetch("/api/workspace", {
+        cache: "no-store",
+        signal: controller.signal,
+      });
       if (!response.ok) throw new Error(await responseError(response, "无法读取本地学习工作区"));
       ticksSinceReload.current = 0;
       applyWorkspace((await response.json()) as PublicWorkspaceState);
     } catch (error) {
+      if (controller.signal.aborted) return;
       setWorkspaceError(error instanceof Error ? error.message : "无法读取本地学习工作区");
     } finally {
-      setWorkspaceLoading(false);
+      if (!controller.signal.aborted) setWorkspaceLoading(false);
     }
   }, [applyWorkspace]);
 
+  const timezone = workspace?.profile.timezone;
+  const firstDay = workspace?.availability[0]?.date;
+  useEffect(() => {
+    if (!timezone || !firstDay) return;
+    let format: Intl.DateTimeFormat;
+    try {
+      format = new Intl.DateTimeFormat("sv-SE", { timeZone: timezone });
+    } catch {
+      return;
+    }
+    const refresh = () => {
+      if (document.visibilityState === "visible" && format.format(new Date()) !== firstDay)
+        void loadWorkspace();
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 60000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [timezone, firstDay, loadWorkspace]);
   const hasActiveJobs = Boolean(
     workspace?.processingJobs?.length ||
     workspace?.materials.some((material) => material.status === "分析中"),
@@ -51,10 +82,17 @@ export function useWorkspace(initialWorkspace: PublicWorkspaceState | null, init
       ticksSinceReload.current = 0;
       return;
     }
+    let running = false;
+    const controller = new AbortController();
     const timer = window.setInterval(() => {
+      if (running) return;
+      running = true;
       void (async () => {
         try {
-          const response = await fetch("/api/jobs", { cache: "no-store" });
+          const response = await fetch("/api/jobs", {
+            cache: "no-store",
+            signal: controller.signal,
+          });
           if (!response.ok) return;
           const snapshot = (await response.json()) as { signal?: string; active?: boolean };
           const next = snapshot.active === false ? "inactive" : (snapshot.signal ?? "");
@@ -72,9 +110,14 @@ export function useWorkspace(initialWorkspace: PublicWorkspaceState | null, init
         } catch {
           // 轮询失败不打扰用户；下一次 tick 会重试。
         }
-      })();
+      })().finally(() => {
+        running = false;
+      });
     }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+    };
   }, [hasActiveJobs, loadWorkspace]);
 
   return {

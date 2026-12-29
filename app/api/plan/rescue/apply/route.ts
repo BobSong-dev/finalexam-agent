@@ -1,7 +1,5 @@
 import { NextResponse } from "next/server";
 import { withRoute } from "@/lib/route-kit";
-import { AiAnalysisError } from "@/lib/ai-analysis";
-import { WorkspaceStoreError } from "@/lib/workspace-store";
 import { getWorkspace } from "@/lib/workspace-store";
 import { workspaceToday } from "@/lib/store/core";
 import { computeStudyRisks } from "@/lib/agent/risk";
@@ -13,8 +11,7 @@ export const dynamic = "force-dynamic";
 
 /**
  * 应用抢救方案（用户已确认）。服务端重算风险 + 在当前任务集上重新校验
- * proposal（workspace 已变化 → 409 重新预览），然后经既有
- * beginPlanGeneration → replacePlanWithGeneratedPlan CAS 落盘。
+ * proposal（workspace 已变化 → 409 重新预览），提交时再在写锁内核对工作区版本。
  */
 export const POST = withRoute(
   {
@@ -26,7 +23,7 @@ export const POST = withRoute(
     const body: unknown = await request.json().catch(() => undefined);
     const payload =
       body && typeof body === "object" && !Array.isArray(body)
-        ? (body as { proposal?: unknown; riskIds?: unknown })
+        ? (body as { proposal?: unknown; riskIds?: unknown; revision?: unknown })
         : {};
     if (!Array.isArray(payload.riskIds) || !payload.riskIds.length) {
       return NextResponse.json(
@@ -46,7 +43,10 @@ export const POST = withRoute(
     const riskIds = payload.riskIds.filter(
       (id): id is string => typeof id === "string" && actionableIds.has(id),
     );
-    if (!riskIds.length) {
+    if (
+      !riskIds.length ||
+      (payload.revision !== undefined && payload.revision !== (state.revision ?? 0))
+    ) {
       // apply 前风险已消除或变化：拒绝陈旧方案。
       return NextResponse.json(
         { error: "风险状态已变化，请重新生成抢救方案。", code: "RESCUE_STALE" },
@@ -68,8 +68,9 @@ export const POST = withRoute(
       })),
       today,
     );
+    let proposal;
     try {
-      validateRescueProposal(payload.proposal, context);
+      proposal = validateRescueProposal(payload.proposal, context);
     } catch {
       return NextResponse.json(
         {
@@ -80,7 +81,7 @@ export const POST = withRoute(
       );
     }
 
-    const result = await applyRescueProposal(payload.proposal as never, riskIds);
+    const result = await applyRescueProposal(proposal, riskIds, state.revision ?? 0);
     return NextResponse.json(
       {
         applied: true,
@@ -93,6 +94,3 @@ export const POST = withRoute(
     );
   },
 );
-
-void AiAnalysisError;
-void WorkspaceStoreError;

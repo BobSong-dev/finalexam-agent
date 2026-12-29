@@ -1,4 +1,5 @@
 import "server-only";
+import { recordResponseUsage } from "../ai-usage";
 
 import { createHash } from "node:crypto";
 import OpenAI from "openai";
@@ -8,8 +9,6 @@ import {
   resolveAiRequestConfig,
   resolveModel,
 } from "../ai-analysis";
-import { applyAiUsage } from "../store/usage";
-import { mutateWorkspace } from "../store/core";
 import type { StudyRisk } from "./risk";
 import type { AiTokenUsage } from "../ai-types";
 import type { WorkspaceState } from "../workspace-types";
@@ -359,23 +358,11 @@ export async function generateRiskAdvice(
     },
     max_output_tokens: 2_000,
   });
+  const usage = await recordResponseUsage(response);
   if (!response.output_text) throw new AiAnalysisError("模型未返回风险解读结果，请稍后重试。", 502);
 
   const advice = validateRiskAdvice(safeJsonParse(response.output_text), input);
   cacheSet(fingerprint, advice);
-  const usage: AiTokenUsage = {
-    inputTokens:
-      Number((response as { usage?: { input_tokens?: number } }).usage?.input_tokens) || 0,
-    outputTokens:
-      Number((response as { usage?: { output_tokens?: number } }).usage?.output_tokens) || 0,
-    requests: 1,
-  };
-  if (usage.inputTokens || usage.outputTokens) {
-    await mutateWorkspace((state) => {
-      applyAiUsage(state, usage);
-      return state;
-    });
-  }
   return { advice, cached: false, usage };
 }
 

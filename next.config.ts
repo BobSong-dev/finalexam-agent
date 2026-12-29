@@ -9,6 +9,8 @@ const nextConfig: NextConfig = {
   },
   // Create a minimal Node server for the self-hosted Docker image.
   output: "standalone",
+  // Runtime uploads and shared files are external mutable data, never bundle them.
+  outputFileTracingExcludes: { "/*": ["./data/**", "./uploads/**", "./shared/**"] },
   // Next.js 16 protects dev-only assets and HMR by default.  The desktop
   // launcher and local health checks commonly open the app through 127.0.0.1,
   // so allow that loopback origin as well as the built-in localhost default.

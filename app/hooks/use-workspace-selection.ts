@@ -28,6 +28,7 @@ export function useWorkspaceSelection(
   const navigate = useCallback(
     (view: View, courseId?: string) => {
       setActiveView(view);
+      window.scrollTo({ top: 0, behavior: "instant" });
       const params = new URLSearchParams();
       params.set("view", VIEW_QUERY[view]);
       const nextCourse = courseId || selectedCourseId;

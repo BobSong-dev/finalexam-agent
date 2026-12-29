@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
  * 批量邮件。幂等由 digestState 保证，重复调用安全。
  *
  * 部署示例（每天 08:00）：
- *   0 8 * * * curl -fsS -X POST -H "x-cron-secret: $FINALE_CRON_SECRET" \
+ *   0 8 * * * curl -fsS --data '' -H "x-cron-secret: $FINALE_CRON_SECRET" \
  *     http://127.0.0.1:3000/api/cron/digest
  */
 export const POST = withRoute(

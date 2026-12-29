@@ -1,4 +1,5 @@
 import "server-only";
+import { recordResponseUsage } from "../ai-usage";
 
 import { createHash } from "node:crypto";
 import OpenAI from "openai";
@@ -8,12 +9,10 @@ import {
   resolveAiRequestConfig,
   resolveModel,
 } from "../ai-analysis";
-import { applyAiUsage } from "../store/usage";
-import { getWorkspace, mutateWorkspace, workspaceToday } from "../store/core";
+import { getWorkspace, workspaceToday } from "../store/core";
 import { saveLearningProfileSnapshot } from "../store/learning";
 import { deriveLearningSignals } from "../learning/learning-signals";
 import type { LearningSignals } from "../learning/learning-signals";
-import type { AiTokenUsage } from "../ai-types";
 import type { LearningProfileSnapshot } from "../workspace-types";
 
 /**
@@ -392,21 +391,9 @@ export async function generateLearningProfile(
     },
     max_output_tokens: 1_500,
   });
+  await recordResponseUsage(response);
   if (!response.output_text) throw new AiAnalysisError("模型未返回学习画像，请稍后重试。", 502);
   const draft = validateLearningProfileDraft(safeJsonParse(response.output_text), input);
-  const usage: AiTokenUsage = {
-    inputTokens:
-      Number((response as { usage?: { input_tokens?: number } }).usage?.input_tokens) || 0,
-    outputTokens:
-      Number((response as { usage?: { output_tokens?: number } }).usage?.output_tokens) || 0,
-    requests: 1,
-  };
-  if (usage.inputTokens || usage.outputTokens) {
-    await mutateWorkspace((state) => {
-      applyAiUsage(state, usage);
-      return state;
-    });
-  }
   return {
     updatedAt: new Date().toISOString(),
     promptVersion: LEARNING_PROFILE_PROMPT_VERSION,

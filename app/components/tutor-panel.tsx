@@ -1,4 +1,8 @@
 "use client";
+import MathText from "./math-text";
+import { sessionAiHeaders } from "../hooks/use-ai-session";
+
+import { masteryLabel, type MasteryExplanation } from "@/lib/learning/mastery";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Insight } from "@/lib/types";
@@ -43,7 +47,15 @@ const QUICK_ACTIONS = [
   "给我一个提示，先不公布答案",
 ];
 
-export default function TutorPanel({ insight, focus }: { insight: Insight; focus?: TutorFocus }) {
+export default function TutorPanel({
+  insight,
+  focus,
+  mastery,
+}: {
+  mastery: MasteryExplanation;
+  insight: Insight;
+  focus?: TutorFocus;
+}) {
   const [messages, setMessages] = useState<TutorPanelMessage[]>([]);
   const [sources, setSources] = useState<TutorSourceDto[]>([]);
   const [status, setStatus] = useState<"loading" | "ready" | "unavailable" | "error">("loading");
@@ -100,7 +112,7 @@ export default function TutorPanel({ insight, focus }: { insight: Insight; focus
       try {
         const response = await fetch(`/api/tutor/${encodeURIComponent(insight.id)}`, {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", ...sessionAiHeaders() },
           body: JSON.stringify({
             message,
             ...(focus ? { attemptId: focus.attemptId, questionId: focus.questionId } : {}),
@@ -167,7 +179,7 @@ export default function TutorPanel({ insight, focus }: { insight: Insight; focus
         <div>
           <b>✦ Tutor</b>
           <small>
-            {insight.title} · 当前掌握度 {insight.mastery}% · 回答基于你的资料与练习记录
+            {insight.title} · {masteryLabel(mastery)} · 回答基于你的资料与练习记录
           </small>
         </div>
         {messages.length > 0 && (
@@ -192,7 +204,7 @@ export default function TutorPanel({ insight, focus }: { insight: Insight; focus
         )}
         {messages.map((message, index) => (
           <div key={index} className={`tutor-message ${message.role}`}>
-            {message.content}
+            <MathText text={message.content} />
             {message.role === "assistant" && message.citations?.length ? (
               <div className="tutor-citations">
                 <span>来源：</span>

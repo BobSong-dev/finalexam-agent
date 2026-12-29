@@ -120,3 +120,8 @@ export function aiConcurrencyValue(fallback: number): number {
   const parsed = Number(trimmed);
   return Number.isSafeInteger(parsed) && parsed > 0 && parsed <= 16 ? parsed : fallback;
 }
+
+/** Community is opt-in because a single local workspace has no trustworthy school moderation boundary. */
+export function communityEnabled(): boolean {
+  return process.env.FINALE_ENABLE_COMMUNITY === "true";
+}

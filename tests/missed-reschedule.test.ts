@@ -72,6 +72,7 @@ test("missed tasks can be pulled back into the plan as due reviews", async () =>
     "the course still has scheduled work",
   );
 
+  assert.equal(result.workspace.knowledgeMastery[course.id]?.["极限的计算"]?.attempts, 0);
   const dueRecord = result.workspace.tasks.find((task) => task.reviewKind === "due");
   assert.ok(dueRecord, "the rescheduled item is scheduled as a due review");
   assert.match(dueRecord.title, /间隔复习|重练错题/);

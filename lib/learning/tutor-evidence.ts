@@ -142,7 +142,7 @@ export function selectTutorEvidence(
     const label = synthesisPoint.sources.find((source) => source.trim()) ?? "课程综合";
     push({
       sourceId: tutorSourceId(label),
-      materialName: "课程综合（跨资料）",
+      materialName: "课程综合",
       text: synthesisPoint.summary.trim().slice(0, TEXT_MAX),
       tier: "synthesis",
     });

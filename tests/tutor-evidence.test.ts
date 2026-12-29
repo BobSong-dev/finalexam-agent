@@ -215,7 +215,7 @@ test("synthesis：无相关材料 evidence 时由课程综合要点兜底", () =
   const chunks = selectTutorEvidence(state, "material-m1-point-0");
   const synthesis = chunks.filter((chunk) => chunk.tier === "synthesis");
   assert.equal(synthesis.length, 1);
-  assert.equal(synthesis[0].materialName, "课程综合（跨资料）");
+  assert.equal(synthesis[0].materialName, "课程综合");
   assert.ok(synthesis[0].text.includes("综合两份资料"));
   assert.equal(synthesis[0].sourceId, tutorSourceId("期末试卷A.pdf · 第3页"));
 });

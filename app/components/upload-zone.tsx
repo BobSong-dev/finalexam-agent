@@ -3,7 +3,8 @@
 import { useRef, useState, type ChangeEvent } from "react";
 import type { Course } from "@/lib/types";
 import type { AnalysisAttempt, AnalysisStartStatus } from "../ui-types";
-import { formatFileSize, materialKindForFile, validateUploadFile } from "../ui-helpers";
+import { fileLabel } from "@/lib/material-file";
+import { formatFileSize, validateUploadFile } from "../ui-helpers";
 
 type UploadZoneProps = {
   course: Course;
@@ -130,7 +131,7 @@ export default function UploadZone({
           {selectedFile ? (
             <>
               <div className="selected-file-icon">
-                {FILE_TAGS[materialKindForFile(selectedFile)]}
+                {fileLabel(selectedFile.name, selectedFile.type)}
               </div>
               <div>
                 <b>{selectedFile.name}</b>
@@ -169,5 +170,3 @@ export default function UploadZone({
     </>
   );
 }
-
-const FILE_TAGS: Record<string, string> = { 课件: "PPT", 题库: "DOC", 讲义: "IMG", 试卷: "PDF" };

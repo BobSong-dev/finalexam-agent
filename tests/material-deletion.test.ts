@@ -294,7 +294,8 @@ test("deleteStoredMaterial 级联清理：资料、分析、物级考点/题目�
   assert.ok(
     after.tasks.every((task) => after.courses.some((course) => course.id === task.courseId)),
   );
-  // 审计与权重：material.deleted 留痕；A 只剩未分析的 A2 → 无考点证据 → 权重回中性值。
+  // 审计与权重：material.deleted 留痕；A2 未分析，A3 恢复后仍被隐藏，权重回中性值。
+  assert.ok(after.insights.some((i) => i.id === seed.insightA3Id));
   assert.ok(
     after.auditLog.some(
       (item) => item.action === "material.deleted" && item.resource === seed.materialA1Id,

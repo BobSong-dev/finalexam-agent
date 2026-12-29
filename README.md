@@ -19,7 +19,7 @@
 - 私有资料上传、流式落盘、扩展名与文件签名校验、大小限制、SHA-256 去重、下载、删除和失败重试。
 - PDF、PPT/PPTX、DOC/DOCX、JPG、PNG、WEBP 的真实 AI 分析；支持 OpenAI Responses、Files API、Base64 文件输入以及 PDF 文本兼容 fallback。
 - 结构化 JSON Schema 校验、来源定位、警告、课程级综合、AI 临时文件清理、`store: false` 隐私设置。
-- 练习判分（单选字母/文字/选项正文、填空多答案与标点归一、简答自评）、自评、掌握度更新、练习历史、证据驱动的计划重排。练习题由会话抽取，只对本次题目判分；知识点掌握度独立持久化，重新分析资料不会重置它。
+- 练习判分（单选字母/文字/选项正文、填空多答案与数学符号归一、简答自评）、自评、掌握度更新、练习历史、证据驱动的计划重排。练习题由会话抽取，只对本次题目判分；知识点掌握度独立持久化，重新分析资料不会重置它。
 - 重新生成计划会真实调用 AI：依据已识别考点、考试临近度与每日可用时间生成 7 天计划，服务端强制每个任务不超过当日容量；未配置 AI 时明确降级为本地排期并在响应和界面中标注，不会把算法结果伪装成 AI 输出。
 - 每日可用时间编辑；计划不会超过容量，完成状态持久化；未完成的前期任务会进入“错过的任务”记录而不是被静默丢弃。
 - 个人资料支持时区（计划窗口按学习者时区滚动）与每日计划开始时间（影响全部任务起始时刻）。
@@ -111,9 +111,17 @@ OPENAI_MODEL=gpt-5-mini
 
 兼容服务地址填写 API 根地址，例如 `https://api.openai.com/v1`，不能填写具体的 `/responses` 或 `/files` endpoint。生产环境默认拒绝浏览器指定的自定义地址；若启用 `AI_ALLOW_CUSTOM_BASE_URL=true`，仍必须由反向代理执行 SSRF 防护和限流。浏览器指定自定义地址时必须同时提供本次会话 Key，服务端环境 Key 绝不会被转发到浏览器指定的主机；管理员配置的 `OPENAI_BASE_URL` 仍可与服务端 Key 配套使用。
 
+如果网关明确拒绝文档上传的 `purpose`，应用会尝试内联文件，再按需尝试本地文本提取。个别考点、题型或练习题不符合格式时，页面会提示跳过的数量，保留通过校验的内容。资料分析缺少必要字段或所有返回的考点都无法验证时，仍会提示重试。
+
+个人资料中的 AI 用量按返回的模型响应计数，包括分块分析、简答题批改、学习诊断和建议。模型响应即使未通过解析也会计入。文件上传和删除不计入模型响应，未返回的 token 用量无法推算，实际计费以服务商账单为准。
+
+练习草稿按课程保存在当前标签页的 `sessionStorage` 中，刷新可恢复。练习会话自抽题起有效 45 分钟，提交或放弃后清除对应草稿。数学填空保留小数点、正负号、括号等结构，兼容常见减号写法，等价的不同表达式需要在参考答案中用 `|` 明确列出。题目、解析及 Tutor 支持用 `$...$` 或 `\\(...\\)` 标记 TeX 公式。
+
+计划重排保留当前七天窗口内的已完成记录。新任务按学习者所在时区从可用时段开始，今天的最早时间向上取整到 15 分钟，时间不足时在考试日前寻找后续空位。
+
 上传后服务端会边写磁盘边计算文件签名和 SHA-256，再在用户明确发起分析时发送给 AI。正常 Files API 链路直接从磁盘流式发送；只有兼容服务不支持文件接口时才使用 Base64/PDF 文本回退。分析失败会将资料标记为“失败”，保留原始文件并允许重试；不会用本地 demo 或伪造结果兜底。
 
-应用会在解析 multipart 前拒绝没有 `Content-Length`、格式错误或超过 55 MB 的请求，并将上传与资料分析串行放入同一个进程内重任务池。其他 API 请求由 1 MB 的 Proxy 缓冲上限保护。生产反向代理仍应设置同等或更严格的硬请求体上限；不要把 Node 服务直接暴露到公网。
+工作区导入使用独立的 64 MiB 流式限额。应用会在解析 multipart 前拒绝没有 `Content-Length`、格式错误或超过 55 MB 的请求，并将上传与资料分析串行放入同一个进程内重任务池。其余普通 JSON 请求由 1 MB 的 Proxy 缓冲上限保护。生产反向代理仍应设置同等或更严格的硬请求体上限；不要把 Node 服务直接暴露到公网。
 
 ## 学习提醒 / 简报邮件 / 日历订阅
 
@@ -122,7 +130,7 @@ OPENAI_MODEL=gpt-5-mini
 - 定时发送：由部署平台调用 `POST /api/cron/digest`（请求头 `x-cron-secret: $FINALE_CRON_SECRET`，secret 至少 16 字符；未配置时端点返回 503）。推荐每天一次，例如：
 
   ```cron
-  0 8 * * * curl -fsS -X POST -H "x-cron-secret: $FINALE_CRON_SECRET" http://127.0.0.1:3000/api/cron/digest
+  0 8 * * * curl -fsS --data '' -H "x-cron-secret: $FINALE_CRON_SECRET" http://127.0.0.1:3000/api/cron/digest
   ```
 
   同一天/同一 ISO 周幂等，重复调用安全；发送成功才记录锚点，失败下次重试。
@@ -148,6 +156,7 @@ EMAIL_PROVIDER_URL=https://mail.example.com/send
 EMAIL_PROVIDER_TOKEN=仅放在服务器环境变量
 AUTH_OTP_SECRET=至少 32 个随机字符
 SCHOOL_EMAIL_DOMAINS=example.edu=示例大学
+FINALE_ENABLE_COMMUNITY=true
 COMMUNITY_ADMIN_TOKEN=随机管理员 bearer token
 ```
 
@@ -197,6 +206,12 @@ Docker 默认绑定 `127.0.0.1`，应用以 UID `1001` 非 root 用户运行，`
 数据目录由 `FINALE_DATA_DIR` 指定，默认为项目下的 `data/`；Docker 中固定为 `/app/data`。健康检查会真实创建、读取并删除临时探测文件，不会在响应中暴露路径、密钥或本地文件名。
 
 Compose 默认会给卷名加上项目名前缀（例如 `fianlexam_finale-data`）。不要使用 `docker run -v finale-data:/data`：它可能创建一个同名空卷并生成“成功但没有用户数据”的备份。下面通过 `docker compose run ... init-data` 复用当前部署实际挂载的卷，不改变现有卷名，也不会触发数据迁移。
+
+### 导入 JSON 与自动备份
+
+- 工作区导入限制为 64 MiB，其他普通 JSON 接口仍为 1 MiB。反向代理需要为 `/api/workspace/import` 单独放行对应体积。JSON 只包含资料索引，跨机器迁移请优先使用下方完整冷备份。导入前会核对上传文件的大小和 SHA-256，缺失或不匹配时拒绝覆盖。
+- 导入前快照 `workspace.pre-import-*.json` 会持续保护所引用的文件，直到移除对应快照。需要永久清理资料时，请同时检查这些快照和外部备份。移除快照前先确认已保存可恢复的完整备份。恢复会清除旧练习会话和过期的后台任务。
+- Compose 的 `backup` 服务默认每天生成一次归档，保留最近 14 组。归档、`.sha256` 和 `.files.sha256` 均在 `finale-backups` 卷中，三件套与下方恢复流程兼容。备份时需要额外解压空间。工作区写入发生在备份期间时会重试，重大操作前仍建议执行冷备份。
 
 ### 冷备份
 
@@ -286,11 +301,12 @@ curl --fail --silent --show-error http://127.0.0.1:${PORT:-3000}/api/health
 - `POST /api/courses`、`PATCH/DELETE /api/courses/:id`：课程生命周期。
 - `POST /api/materials`、`GET/DELETE /api/materials/:id`、`GET /api/materials/:id/download`：私有资料生命周期。
 - `POST /api/materials/:id/analyze`、`POST /api/courses/:id/synthesize`：真实 AI 分析与综合。
-- `POST /api/practice/sessions`、`POST /api/assessments/submit`、`PATCH /api/tasks/:id`、`POST /api/plan/generate`：练习会话、判分、任务和计划。练习会话由服务端按薄弱知识点与近期错题抽题，提交时**只对本次题目判分**（简答题需自评，未自评不计分）。`plan/generate` 在配置了 AI 时真实调用模型生成计划（响应 `generatedBy: "ai"`），未配置时按本地规则排期（`generatedBy: "schedule"`）并在界面中明确标注；传 `background: true` 时返回 202 并写回结果。
+- `POST /api/practice/sessions`、`POST /api/assessments/submit`、`PATCH /api/tasks/:id`、`POST /api/plan/generate`：练习会话、判分、任务和计划。练习会话由服务端按薄弱知识点与近期错题抽题，提交时**只对本次题目判分**（简答题优先自评，未自评且 AI 未判级时不计分）。`plan/generate` 在配置了 AI 时真实调用模型生成计划（响应 `generatedBy: "ai"`），未配置时按本地规则排期（`generatedBy: "schedule"`）并在界面中明确标注；传 `background: true` 时返回 202 并写回结果。
 - `POST /api/auth/otp/request`、`POST /api/auth/otp/verify`：真实邮件验证；邮件服务未配置时返回明确的 503。
 - `GET /api/shared/catalog`、`POST /api/shared/contribute`、`POST /api/shared/moderate`、`POST /api/shared/unlock`、`POST /api/shared/report`、`GET /api/shared/:id/download`：校内互助审核、积分、解锁和下载。
 - `GET /api/shared/moderation/queue`、`POST /api/shared/reports/:id/resolve`：管理员审核队列与举报处理（bearer token 保护，不进页面）。
 - `GET /api/ai/status`：当前 AI 配置状态（是否检测到服务端 Key、默认模型、自定义地址是否允许）。
+- 练习提交的简答 AI 判分共享 15 秒预算。已保存的练习立即返回，若包含 `feedbackAttemptId`，使用 `GET /api/assessments/submit?attemptId=...` 获取后台诊断和建议。结果最多保留 10 分钟、50 条，重启后不保留。作答记录仍持久化，使用 `GET /api/assessments/:id` 查看逐题作答。工作区仅下发判级和是否作答，资料考点证据由 `GET /api/materials/:id?detail=1` 按需读取。
 - `GET /api/jobs`：轮询用的轻量进度探针（任务阶段、失败记录与内容 signal），不返回分析内容。
 - `POST /api/workspace/import`：用导出的 JSON 整份恢复工作区；导入前自动另存 `workspace.pre-import-<时间>.json`。
 - `PATCH /api/insights/:id`：忽略/恢复一个考点（只影响展示、抽题与排期）。

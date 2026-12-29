@@ -1,12 +1,16 @@
 "use client";
 
+import { masteryLabel, type MasteryReader } from "@/lib/learning/mastery";
+import MasteryDetails from "../components/mastery-details";
+
 import { useState } from "react";
 import type { Course, Insight, KnowledgeMasteryRecord, PracticeGrade } from "@/lib/types";
-import type { AssessmentAttempt, PracticeReveal, PublicQuestion } from "@/lib/workspace-types";
+import type { PublicAttempt, PracticeReveal, PublicQuestion } from "@/lib/workspace-types";
 import { knowledgeKeysRelated, normalizeKnowledgeKey } from "@/lib/knowledge";
 import QuestionItem from "../components/question-item";
 import TutorPanel from "../components/tutor-panel";
-import { initials } from "../ui-helpers";
+import MathText from "../components/math-text";
+import { formatDateTime, initials } from "../ui-helpers";
 
 const ACTION_TYPE_LABEL: Record<string, string> = {
   REVIEW_KNOWLEDGE: "继续复习",
@@ -15,17 +19,19 @@ const ACTION_TYPE_LABEL: Record<string, string> = {
 };
 
 type PracticeViewProps = {
+  mastery: MasteryReader;
   selectedCourse: Course;
   courseList: Course[];
   /** 当前会话的题目；没有会话时为空数组。 */
   questions: PublicQuestion[];
   /** 该课程可练题目总数，用于“开始练习”前的说明。 */
   availableCount: number;
+  timeZone: string;
   knowledgeFocus: string;
   loading: boolean;
   insights: Insight[];
   knowledgeMastery: Record<string, KnowledgeMasteryRecord>;
-  attempts: AssessmentAttempt[];
+  attempts: PublicAttempt[];
   answers: Record<string, string>;
   grades: Record<string, PracticeGrade>;
   rating?: number;
@@ -50,6 +56,7 @@ type PracticeViewProps = {
     summary: string;
   } | null;
   onSelectCourse: (id: string) => void;
+  onMaterials: () => void;
   onStart: (knowledge?: string) => void;
   onChange: (id: string, value: string) => void;
   onGradeChange: (id: string, grade: PracticeGrade | undefined) => void;
@@ -57,6 +64,7 @@ type PracticeViewProps = {
   onRatingChange: (rating: number | undefined) => void;
   onSubmit: () => void;
   onReset: () => void;
+  onDiscard: () => void;
 };
 
 export default function PracticeView(props: PracticeViewProps) {
@@ -103,21 +111,7 @@ export default function PracticeView(props: PracticeViewProps) {
   const focusTitles = insights.slice(0, 4).map((item) => item.title);
 
   return (
-    <div className="view-content">
-      <div className="page-heading">
-        <div>
-          <p className="eyebrow">带着依据练习</p>
-          <h2>带着依据练习，而不是盲目刷题</h2>
-          <p>
-            每次练习由服务端按薄弱知识点与近期错题抽题；只对本次题目判分。标准答案在提交后返回。
-          </p>
-        </div>
-        <div className="practice-meta">
-          <span>{availableCount ? `${availableCount} 题可练` : "等待资料"}</span>
-          <b>{selectedCourse.name}</b>
-        </div>
-      </div>
-
+    <div className="view-content practice-view">
       <aside className="course-selector practice-course-selector">
         <p>练习课程</p>
         {courseList.map((course) => (
@@ -132,7 +126,7 @@ export default function PracticeView(props: PracticeViewProps) {
             <div>
               <b>{course.name}</b>
               <small>
-                {course.code} · {course.mastery > 0 ? `掌握度 ${course.mastery}%` : "尚无练习数据"}
+                {course.code} · {masteryLabel(props.mastery(course.id))}
               </small>
             </div>
           </button>
@@ -143,16 +137,21 @@ export default function PracticeView(props: PracticeViewProps) {
         <section className="onboarding-card">
           <p className="eyebrow">先有资料再有练习</p>
           <h2>先上传并分析一份资料</h2>
-          <p>完成 AI 分析或课程综合后，这里会出现可提交、可保存的专属练习。</p>
+          <p>分析「{selectedCourse.name}」的课件或试卷后，就能按考点练习。</p>
+          <button type="button" className="primary" onClick={props.onMaterials}>
+            前往资料分析
+          </button>
         </section>
       ) : !questions.length ? (
         <section className="practice-start">
           <div className="onboarding-card">
-            <p className="eyebrow">开始一次练习</p>
-            <h2>{knowledgeFocus ? `围绕「${knowledgeFocus}」练习` : "抽取一组题目"}</h2>
+            <p className="eyebrow">
+              {selectedCourse.name} · {availableCount} 题可练
+            </p>
+            <h2>{knowledgeFocus ? `围绕「${knowledgeFocus}」练习` : "开始一组练习"}</h2>
             <p>
-              系统会优先安排近期错题与掌握度较低的知识点，每次约 10
-              题；提交后只更新这些知识点的掌握度。
+              优先练习近期错题和薄弱知识点，每组最多 {Math.min(10, availableCount)}{" "}
+              题。提交后查看答案与解析。
             </p>
             <div className="practice-start-actions">
               <button
@@ -191,7 +190,7 @@ export default function PracticeView(props: PracticeViewProps) {
               </div>
             )}
           </div>
-          <PracticeSidebar weakest={weakest} attempts={attempts} />
+          <PracticeSidebar timeZone={props.timeZone} weakest={weakest} attempts={attempts} />
         </section>
       ) : (
         <div className="practice-layout">
@@ -202,7 +201,32 @@ export default function PracticeView(props: PracticeViewProps) {
                 本次练习 · 预计 {Math.max(8, questions.length * 4)} 分钟 · 共 {questions.length} 题
                 {knowledgeFocus ? ` · ${knowledgeFocus}` : ""}
               </div>
-              <small>未作答的题目提交后按错误计分；简答题需自评</small>
+              <small>
+                {submitted
+                  ? "已提交"
+                  : `已答 ${questions.length - unanswered} / ${questions.length} 题`}
+              </small>
+            </div>
+            <progress
+              className="answer-progress"
+              value={questions.length - unanswered}
+              max={questions.length}
+              aria-label="答题进度"
+            />
+            <div className="practice-hint">
+              {submitted
+                ? "已保存本次练习，可逐题查看解析。"
+                : "未作答的题目按错误计分。简答题可自评。"}
+              {!submitted && (
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={submitting}
+                  onClick={props.onDiscard}
+                >
+                  放弃本组
+                </button>
+              )}
             </div>
 
             {questions.map((question, index) => (
@@ -224,6 +248,7 @@ export default function PracticeView(props: PracticeViewProps) {
                 />
                 {submitted && revealById.get(question.id)?.grade !== "correct" && (
                   <WrongAnswerTutor
+                    mastery={props.mastery}
                     question={question}
                     insights={insights}
                     attemptId={
@@ -261,7 +286,7 @@ export default function PracticeView(props: PracticeViewProps) {
                 {submitting
                   ? "正在保存…"
                   : submitted
-                    ? "已提交，掌握度已更新"
+                    ? "练习记录已保存"
                     : essaysNeedingGrade
                       ? `提交（${essaysNeedingGrade} 道简答待自评）`
                       : unanswered
@@ -274,6 +299,32 @@ export default function PracticeView(props: PracticeViewProps) {
                 </button>
               )}
             </div>
+            {submitted && (
+              <section className="practice-diagnosis">
+                <h3>本轮知识点反馈</h3>
+                {Array.from(
+                  new Map(
+                    questions
+                      .filter((q) => {
+                        const grade = revealById.get(q.id)?.grade;
+                        return grade && grade !== "pending";
+                      })
+                      .map((q) => [
+                        q.knowledgeKey || normalizeKnowledgeKey(q.knowledge),
+                        q.knowledge,
+                      ]),
+                  ),
+                ).map(([key, title]) => (
+                  <MasteryDetails
+                    key={key}
+                    value={props.mastery(selectedCourse.id, key)}
+                    title={title}
+                    expanded
+                  />
+                ))}
+                {revealed.some((r) => r.grade === "pending") && <p>待自评的题目未计入掌握度。</p>}
+              </section>
+            )}
             {submitted && diagnosis && (
               <div className="practice-diagnosis">
                 <p className="practice-diagnosis-heading">✦ AI 学习诊断（参考建议，非评分事实）</p>
@@ -337,7 +388,7 @@ export default function PracticeView(props: PracticeViewProps) {
               </div>
             )}
           </section>
-          <PracticeSidebar weakest={weakest} attempts={attempts} />
+          <PracticeSidebar timeZone={props.timeZone} weakest={weakest} attempts={attempts} />
         </div>
       )}
     </div>
@@ -347,9 +398,11 @@ export default function PracticeView(props: PracticeViewProps) {
 function PracticeSidebar({
   weakest,
   attempts,
+  timeZone,
 }: {
+  timeZone: string;
   weakest: KnowledgeMasteryRecord[];
-  attempts: AssessmentAttempt[];
+  attempts: PublicAttempt[];
 }) {
   return (
     <aside className="practice-side">
@@ -382,7 +435,8 @@ function PracticeSidebar({
             <article key={attempt.id}>
               <div>
                 <b>{attempt.score} 分</b>
-                <small>{attempt.createdAt.slice(0, 16).replace("T", " ")}</small>
+                <small>{formatDateTime(attempt.createdAt, timeZone)}</small>
+                <AttemptDetail id={attempt.id} />
               </div>
               <span>
                 {attempt.correct}/{attempt.graded ?? attempt.total} 题
@@ -406,11 +460,13 @@ function PracticeSidebar({
  * "事实"都不被采信。没有匹配考点时诚实降级为提示。
  */
 function WrongAnswerTutor({
+  mastery,
   question,
   insights,
   attemptId,
 }: {
   question: PublicQuestion;
+  mastery: MasteryReader;
   insights: Insight[];
   attemptId?: string;
 }) {
@@ -434,10 +490,61 @@ function WrongAnswerTutor({
       </button>
       {open && (
         <TutorPanel
+          mastery={mastery(insight.courseId, insight.title)}
           insight={insight}
           focus={attemptId ? { attemptId, questionId: question.id } : undefined}
         />
       )}
     </div>
+  );
+}
+
+function AttemptDetail({ id }: { id: string }) {
+  const [items, setItems] =
+    useState<Array<{ prompt: string; answer: string; grade: PracticeGrade; feedback?: string }>>();
+  const [error, setError] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const labels = { correct: "正确", wrong: "错误", partial: "部分正确", pending: "未计分" };
+  async function load() {
+    if (items || loading) return;
+    setLoading(true);
+    setError(false);
+    try {
+      const response = await fetch("/api/assessments/" + encodeURIComponent(id), {
+        cache: "no-store",
+      });
+      if (!response.ok) throw new Error();
+      setItems((await response.json()).items);
+    } catch {
+      setError(true);
+    } finally {
+      setLoading(false);
+    }
+  }
+  return (
+    <details
+      onToggle={(e) => {
+        if (e.currentTarget.open) void load();
+      }}
+    >
+      <summary>查看作答</summary>
+      {loading && <p>正在读取…</p>}
+      {error && (
+        <button className="text-button" type="button" onClick={() => void load()}>
+          读取失败，重试
+        </button>
+      )}
+      {items?.map((item, i) => (
+        <section style={{ overflowWrap: "anywhere" }} key={i}>
+          <p>
+            {i + 1}. <MathText text={item.prompt} />
+          </p>
+          <p>
+            {labels[item.grade]} · {item.answer || "未作答"}
+          </p>
+          {item.feedback && <p>{item.feedback}</p>}
+        </section>
+      ))}
+    </details>
   );
 }

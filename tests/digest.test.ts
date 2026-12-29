@@ -251,6 +251,28 @@ test("AI 导语：mock 成功返回导语；未配置 Key 返回 undefined（不
   }
 });
 
+test("并发调度只预约一次，每日和每周简报各投递一次", async () => {
+  await withTempWorkspace(
+    seeded({
+      profile: {
+        ...seeded().profile,
+        learningNotifications: { dailyDigest: true, weeklyDigest: true, riskAlerts: false },
+      },
+    }),
+    async () => {
+      const mail = mockMailProvider(true);
+      try {
+        const runs = await Promise.all([runLearningDigestSweep(NOW), runLearningDigestSweep(NOW)]);
+        assert.equal(runs.filter((r) => r.daily.sent).length, 1);
+        assert.equal(runs.filter((r) => r.weekly.sent).length, 1);
+        assert.equal(mail.sent.length, 2);
+      } finally {
+        mail.restore();
+      }
+    },
+  );
+});
+
 // ── sweep：偏好 / 幂等 / 失败语义 ────────────────────────────────────
 
 test("偏好默认关闭 → 不发送；开启后 daily+weekly 各发一封；同天/同周幂等", async () => {

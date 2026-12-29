@@ -1,6 +1,7 @@
 import "server-only";
+import { normalizeAnswer, resolveChoice } from "../answers";
 
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import {
   WorkspaceStoreError,
   addDaysToDateOnly,
@@ -13,13 +14,15 @@ import {
 import { appendAudit } from "./audit";
 import {
   dueReviewTopics,
+  hiddenKnowledgeKeys,
   recentMissedTopics,
   refreshCourseMastery,
   refreshInsightMastery,
 } from "./review";
-import { rebuildTasksInState } from "./scheduling";
+import { rebuildTasksInState, taskCompletionIdentity } from "./scheduling";
+import { standalonePrompt, questionSignature, sameExercise } from "../practice-quality";
 import { knowledgeKeysRelated, normalizeKnowledgeKey } from "../knowledge";
-import type { KnowledgeMasteryRecord, PracticeGrade, Question } from "../types";
+import type { KnowledgeMasteryRecord, PracticeGrade, Question, StudyTaskIntent } from "../types";
 import type {
   AssessmentAttempt,
   AssessmentAttemptItem,
@@ -29,8 +32,7 @@ import type {
 } from "../workspace-types";
 
 /**
- * Batch 5（P2）：练习 domain（会话抽题、判分、SRS、掌握度应用）。
- * 逐字搬家（自 workspace-store），无行为修改。
+ * 会话抽题、判分、间隔复习和掌握度更新。
  *
  * 最高优先级 invariant——recordPractice 恰好一次 mutateWorkspace，
  * attempt/session 写入、applyPracticeToMastery、refreshInsightMastery、
@@ -48,7 +50,7 @@ const DEFAULT_PRACTICE_SIZE = 10;
 const MAX_PRACTICE_SIZE = 25;
 
 /** 判分时使用修正后的答案（若有）。 */
-function effectiveAnswer(state: WorkspaceState, question: Question): string {
+export function effectiveAnswer(state: WorkspaceState, question: Question): string {
   return state.answerOverrides?.[question.id]?.answer ?? question.answer;
 }
 
@@ -57,6 +59,8 @@ export interface PracticeSessionInput {
   courseId: string;
   knowledge?: string;
   size?: number;
+  intent?: StudyTaskIntent;
+  taskId?: string;
 }
 
 export async function createPracticeSession(
@@ -70,9 +74,24 @@ export async function createPracticeSession(
   return mutateWorkspace((state) => {
     const course = state.courses.find((item) => item.id === input.courseId);
     if (!course) throw new WorkspaceStoreError("未找到课程。", 404);
-    const hiddenKeys = hiddenKnowledgeKeys(state);
+    if (input.knowledge?.trim() && !requestedKey)
+      throw new WorkspaceStoreError("该知识点暂无匹配题目，请选择其他知识点。", 409);
+    const hiddenKeys = hiddenKnowledgeKeys(state, input.courseId);
+    const source = input.taskId
+      ? state.tasks.find(
+          (t) =>
+            t.id === input.taskId &&
+            t.courseId === input.courseId &&
+            (t.type === "练习" || t.type === "回顾"),
+        )
+      : undefined;
+    if (input.taskId && (!source || normalizeKnowledgeKey(source.knowledge ?? "") !== requestedKey))
+      throw new WorkspaceStoreError("来源任务已变化，请刷新计划。", 409);
     const pool = state.questions.filter(
-      (question) => question.courseId === input.courseId && !hiddenKeys.has(questionKey(question)),
+      (question) =>
+        question.courseId === input.courseId &&
+        standalonePrompt(question.prompt) &&
+        !hiddenKeys.has(questionKey(question)),
     );
     if (!pool.length)
       throw new WorkspaceStoreError("这门课程还没有可练习的题目，请先完成资料分析。", 400);
@@ -80,6 +99,8 @@ export async function createPracticeSession(
     const focused = requestedKey
       ? pool.filter((question) => knowledgeKeysRelated(questionKey(question), requestedKey))
       : [];
+    if (requestedKey && !focused.length)
+      throw new WorkspaceStoreError("该知识点暂无匹配题目，请补充资料或改为全课程练习。", 409);
     const candidates = focused.length ? focused : pool;
     const mastery = state.knowledgeMastery[input.courseId] ?? {};
     // 错题与「间隔复习到期」都优先出题。
@@ -112,17 +133,24 @@ export async function createPracticeSession(
     const perKeyLimit = Math.max(2, Math.ceil(size * 0.4));
     const perKeyCount = new Map<string, number>();
     const picked: Question[] = [];
+    const signatures: ReturnType<typeof questionSignature>[] = [];
+    function pick(question: Question) {
+      const signature = questionSignature(question, effectiveAnswer(state, question));
+      if (signatures.some((other) => sameExercise(other, signature))) return false;
+      signatures.push(signature);
+      picked.push(question);
+      return true;
+    }
     for (const { question } of scored) {
       const key = questionKey(question);
       const count = perKeyCount.get(key) ?? 0;
       if (count >= perKeyLimit && !requestedKey) continue;
-      perKeyCount.set(key, count + 1);
-      picked.push(question);
+      if (pick(question)) perKeyCount.set(key, count + 1);
       if (picked.length >= size) break;
     }
     for (const { question } of scored) {
       if (picked.length >= size) break;
-      if (!picked.includes(question)) picked.push(question);
+      if (!picked.includes(question)) pick(question);
     }
 
     const nowIso = now();
@@ -130,7 +158,12 @@ export async function createPracticeSession(
       id: randomUUID(),
       courseId: input.courseId,
       questionIds: picked.map((question) => question.id),
+      questionVersion: questionVersion(picked),
+      ...(source
+        ? { sourceTask: { id: source.id, identity: taskCompletionIdentity(source) } }
+        : {}),
       ...(requestedKey ? { knowledgeKey: requestedKey } : {}),
+      ...(input.intent ? { intent: input.intent } : {}),
       createdAt: nowIso,
       expiresAt: new Date(Date.now() + PRACTICE_SESSION_TTL_MS).toISOString(),
     };
@@ -144,15 +177,8 @@ export async function createPracticeSession(
   });
 }
 
-/** 被用户忽略的考点对应的知识点键。 */
-function hiddenKnowledgeKeys(state: WorkspaceState): Set<string> {
-  const hidden = new Set(state.hiddenInsights ?? []);
-  if (!hidden.size) return new Set();
-  return new Set(
-    state.insights
-      .filter((insight) => hidden.has(insight.id))
-      .map((insight) => normalizeKnowledgeKey(insight.title)),
-  );
+function questionVersion(questions: Question[]) {
+  return createHash("sha256").update(JSON.stringify(questions)).digest("hex");
 }
 
 function questionKey(question: Question): string {
@@ -160,6 +186,7 @@ function questionKey(question: Question): string {
 }
 
 export interface PracticeSubmission {
+  gradingVersion?: string;
   courseId: string;
   answers: Record<string, string>;
   /** 会话 id；缺省时对 questionIds 判分；两者都缺省时退回整课（兼容旧客户端）。 */
@@ -186,6 +213,52 @@ export interface PracticeResult {
   revealed: PracticeReveal[];
 }
 
+export function gradingVersion(state: WorkspaceState, scope: Question[]) {
+  return questionVersion(scope.map((q) => ({ ...q, answer: effectiveAnswer(state, q) })));
+}
+export function practiceScope(state: WorkspaceState, input: PracticeSubmission) {
+  if (!Object.keys(input.answers).length)
+    throw new WorkspaceStoreError("请至少提交一道本课程练习题。", 400);
+  const course = state.courses.find((item) => item.id === input.courseId);
+  if (!course) throw new WorkspaceStoreError("未找到课程。", 404);
+  const courseQuestions = state.questions.filter(
+    (question) => question.courseId === input.courseId,
+  );
+  if (!courseQuestions.length) throw new WorkspaceStoreError("请至少提交一道本课程练习题。", 400);
+
+  let session: PracticeSession | undefined;
+  let scope: Question[];
+  if (input.sessionId) {
+    session = state.practiceSessions.find(
+      (item) => item.id === input.sessionId && item.courseId === input.courseId,
+    );
+    if (!session) throw new WorkspaceStoreError("练习会话不存在或已过期，请重新开始练习。", 410);
+    if (session.consumedAt) throw new WorkspaceStoreError("这次练习已经提交过。", 409);
+    if (Date.parse(session.expiresAt) <= Date.now())
+      throw new WorkspaceStoreError("练习会话已过期，请重新开始练习。", 410);
+    const byId = new Map(courseQuestions.map((question) => [question.id, question]));
+    scope = session.questionIds
+      .map((id) => byId.get(id))
+      .filter((question): question is Question => Boolean(question));
+  } else if (Array.isArray(input.questionIds) && input.questionIds.length) {
+    const wanted = new Set(input.questionIds);
+    scope = courseQuestions.filter((question) => wanted.has(question.id));
+    if (scope.length !== wanted.size)
+      throw new WorkspaceStoreError("提交的题目不属于当前课程或已被更新，请刷新后重试。", 409);
+  } else {
+    scope = courseQuestions;
+  }
+  if (session && (!session.questionVersion || session.questionVersion !== questionVersion(scope)))
+    throw new WorkspaceStoreError("题库已更新，请重新开始练习。", 410);
+  if (!scope.length) throw new WorkspaceStoreError("这次练习的题目已被更新，请重新开始练习。", 410);
+  const submitted = scope.filter((question) =>
+    Object.prototype.hasOwnProperty.call(input.answers, question.id),
+  );
+  if (!submitted.length) throw new WorkspaceStoreError("请至少提交一道本课程练习题。", 400);
+
+  return { scope, session };
+}
+
 export async function recordPractice(
   courseIdOrInput: string | PracticeSubmission,
   legacyAnswers?: Record<string, string>,
@@ -196,42 +269,9 @@ export async function recordPractice(
       ? { courseId: courseIdOrInput, answers: legacyAnswers ?? {}, selfRating: legacySelfRating }
       : courseIdOrInput;
   return mutateWorkspace((state) => {
-    const course = state.courses.find((item) => item.id === input.courseId);
-    if (!course) throw new WorkspaceStoreError("未找到课程。", 404);
-    const courseQuestions = state.questions.filter(
-      (question) => question.courseId === input.courseId,
-    );
-    if (!courseQuestions.length) throw new WorkspaceStoreError("请至少提交一道本课程练习题。", 400);
-
-    let session: PracticeSession | undefined;
-    let scope: Question[];
-    if (input.sessionId) {
-      session = state.practiceSessions.find(
-        (item) => item.id === input.sessionId && item.courseId === input.courseId,
-      );
-      if (!session) throw new WorkspaceStoreError("练习会话不存在或已过期，请重新开始练习。", 410);
-      if (session.consumedAt) throw new WorkspaceStoreError("这次练习已经提交过。", 409);
-      if (Date.parse(session.expiresAt) <= Date.now())
-        throw new WorkspaceStoreError("练习会话已过期，请重新开始练习。", 410);
-      const byId = new Map(courseQuestions.map((question) => [question.id, question]));
-      scope = session.questionIds
-        .map((id) => byId.get(id))
-        .filter((question): question is Question => Boolean(question));
-    } else if (Array.isArray(input.questionIds) && input.questionIds.length) {
-      const wanted = new Set(input.questionIds);
-      scope = courseQuestions.filter((question) => wanted.has(question.id));
-      if (scope.length !== wanted.size)
-        throw new WorkspaceStoreError("提交的题目不属于当前课程或已被更新，请刷新后重试。", 409);
-    } else {
-      scope = courseQuestions;
-    }
-    if (!scope.length)
-      throw new WorkspaceStoreError("这次练习的题目已被更新，请重新开始练习。", 410);
-    const submitted = scope.filter((question) =>
-      Object.prototype.hasOwnProperty.call(input.answers, question.id),
-    );
-    if (!submitted.length) throw new WorkspaceStoreError("请至少提交一道本课程练习题。", 400);
-
+    const { session, scope } = practiceScope(state, input);
+    if (input.gradingVersion && input.gradingVersion !== gradingVersion(state, scope))
+      throw new WorkspaceStoreError("判分期间题目或答案已变更，请重新提交。", 409);
     const items: AssessmentAttemptItem[] = scope.map((question) => {
       const answer = String(input.answers[question.id] ?? "").slice(0, 5_000);
       // 判级优先级：用户自评 > AI 判级（F2）> 规则（单选/填空自动，简答 pending）。
@@ -269,7 +309,7 @@ export async function recordPractice(
     const correct = items.filter((item) => item.grade === "correct").length;
     const score = gradedItems.length ? Math.round((points / gradedItems.length) * 100) : 0;
 
-    applyPracticeToMastery(state, input.courseId, items);
+    const masteryChanges = applyPracticeToMastery(state, input.courseId, items);
     refreshInsightMastery(state, input.courseId);
     refreshCourseMastery(state, input.courseId);
 
@@ -284,6 +324,7 @@ export async function recordPractice(
       total: scope.length,
       graded: gradedItems.length,
       score,
+      masteryChanges,
       ...(typeof input.selfRating === "number" ? { selfRating: input.selfRating } : {}),
       createdAt: now(),
     };
@@ -296,9 +337,17 @@ export async function recordPractice(
       graded: gradedItems.length,
       score,
     });
+    const source = session?.sourceTask;
+    const task =
+      source &&
+      state.tasks.find((t) => t.id === source.id && taskCompletionIdentity(t) === source.identity);
+    if (task && task.status === "待完成") {
+      task.status = "已完成";
+      appendAudit(state, "task.completed", task.id, { attemptId: attempt.id });
+    }
     rebuildTasksInState(state, "practice");
     return {
-      workspace: clone(state),
+      workspace: state,
       correct,
       total: scope.length,
       graded: gradedItems.length,
@@ -320,7 +369,8 @@ function applyPracticeToMastery(
   state: WorkspaceState,
   courseId: string,
   items: AssessmentAttemptItem[],
-): void {
+) {
+  const changes: NonNullable<AssessmentAttempt["masteryChanges"]> = [];
   const bucket = (state.knowledgeMastery[courseId] ??= {});
   const grouped = new Map<
     string,
@@ -359,13 +409,21 @@ function applyPracticeToMastery(
         ? Math.round(observed * 0.6)
         : Math.round(priorMastery * 0.65 + observed * 0.35);
     record.mastery = clamp(next, 0, 100);
+    changes.push({
+      key,
+      before: record.attempts ? priorMastery : null,
+      after: record.mastery,
+      score: observed,
+    });
     record.attempts += entry.count;
     record.correct += entry.correct;
     record.title = entry.title || record.title;
     record.lastPracticedAt = at;
+    delete record.rescheduled;
     scheduleNextReview(record, observed, today);
     bucket[key] = record;
   }
+  return changes;
 }
 
 const MIN_REVIEW_INTERVAL_DAYS = 1;
@@ -400,7 +458,7 @@ function scheduleNextReview(record: KnowledgeMasteryRecord, observed: number, to
 /**
  * 判分：
  * - 单选：字母 / 序号 / 选项全文都可以；
- * - 填空：参考答案可用「|」给出多个可接受答案；忽略标点、全角半角与空白；接受用户答案包含参考答案（长度不超过 2 倍）；
+ * - 填空：按备选答案逐个匹配，数学符号和小数点有意义，文字答案可带简短前缀。
  * - 简答：无法机械判分，取自评；没有自评则 pending，不计入分数与掌握度。
  */
 export function gradeAnswer(
@@ -420,65 +478,21 @@ export function answerMatches(question: Question, actual: string): boolean {
   const normalizedActual = normalizeAnswer(actual);
   if (!normalizedActual) return false;
   if (question.type === "单选") {
-    const normalizedExpected = normalizeAnswer(question.answer);
-    if (!normalizedExpected) return false;
-    const expectedChoice =
-      choiceToken(normalizedExpected) ?? choiceIndex(question.choices, normalizedExpected);
-    const actualChoice =
-      choiceToken(normalizedActual) ?? choiceIndex(question.choices, normalizedActual);
-    if (expectedChoice && actualChoice) return expectedChoice === actualChoice;
-    return normalizedActual === normalizedExpected;
+    const choices = question.choices ?? [];
+    const expected = resolveChoice(choices, question.answer);
+    return expected >= 0 && expected === resolveChoice(choices, actual);
   }
-  const accepted = question.answer
-    .split(/\s*[|｜]\s*/)
-    .map(normalizeAnswer)
-    .filter(Boolean);
-  if (!accepted.length) return false;
-  return accepted.some((expected) => {
+  const answer = question.answer.trim();
+  const alternatives = /^[|｜]|[|｜]$/.test(answer) ? [answer] : answer.split(/[|｜]/);
+  return alternatives.some((alternative) => {
+    const expected = normalizeAnswer(alternative);
     if (normalizedActual === expected) return true;
-    // 填空允许多写一点上下文，但不允许用一大段话“覆盖”所有可能答案。
+    if (!/^[\p{Script=Han}a-zA-Z]{2,}$/u.test(expected)) return false;
     return (
-      expected.length >= 2 &&
-      normalizedActual.includes(expected) &&
-      normalizedActual.length <= Math.max(expected.length * 2, expected.length + 6)
+      normalizedActual
+        .replace(/^(?:答案(?:是|为)?|结果(?:是|为)|应为)[:：]?/, "")
+        .replace(/\.$/, "")
+        .toLowerCase() === expected.replace(/\.$/, "").toLowerCase()
     );
   });
-}
-
-function normalizeAnswer(value: string): string {
-  return value
-    .normalize("NFKC")
-    .trim()
-    .toLowerCase()
-    .replace(/[\s　]+/g, "")
-    .replace(/[，。、；：！？（）【】《》“”‘’,.;:!?()\[\]"'<>]+/g, "")
-    .replace(/(\d),(?=\d{3})/g, "$1");
-}
-
-function choiceToken(value: string): string | undefined {
-  const match = /^([a-z]|[一二三四五六七八九十])(?:[.、:：)）]|$)/i.exec(value);
-  if (!match?.[1]) return undefined;
-  const chinese: Record<string, string> = {
-    一: "A",
-    二: "B",
-    三: "C",
-    四: "D",
-    五: "E",
-    六: "F",
-    七: "G",
-    八: "H",
-    九: "I",
-    十: "J",
-  };
-  return chinese[match[1]] ?? match[1].toUpperCase();
-}
-
-function choiceIndex(choices: string[] | undefined, value: string): string | undefined {
-  if (!choices?.length) return undefined;
-  const index = choices.findIndex(
-    (choice) =>
-      normalizeAnswer(choice) === value ||
-      normalizeAnswer(choice).replace(/^[a-j][.、:：)）]?/i, "") === value,
-  );
-  return index >= 0 ? String.fromCharCode(65 + index) : undefined;
 }

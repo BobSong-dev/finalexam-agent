@@ -1,6 +1,7 @@
 import "server-only";
 
 import { WorkspaceStoreError, clone, mutateWorkspace, now } from "./core";
+import { refreshCourseWeights } from "./content-lifecycle";
 import { appendAudit } from "./audit";
 import { rebuildTasksInState } from "./scheduling";
 import type { WorkspaceState } from "../workspace-types";
@@ -32,7 +33,10 @@ export async function setInsightHidden(
     appendAudit(state, hidden ? "insight.hidden" : "insight.restored", insightId);
     // 忽略/恢复考点会改变排期依据，任务需要按新的考点集合重排。
     const courseId = state.insights.find((item) => item.id === insightId)?.courseId;
-    if (courseId) rebuildTasksInState(state);
+    if (courseId) {
+      refreshCourseWeights(state, courseId);
+      rebuildTasksInState(state);
+    }
     return clone(state);
   });
 }

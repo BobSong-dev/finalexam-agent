@@ -1,4 +1,5 @@
 import "server-only";
+import { recordUsage } from "./ai-usage";
 
 import { randomUUID } from "node:crypto";
 import {
@@ -113,6 +114,24 @@ export function enqueueCourseSynthesis(courseId: string, request: BackgroundAiRe
   track(runCourseSynthesis(courseId, request));
 }
 
+/** Short-lived advisory jobs share the same concurrency and shutdown limits. */
+export function enqueueAdvisory(work: () => Promise<void>, failed: () => void) {
+  if (jobs().shuttingDown || aiPool().queuedCount >= 20) {
+    failed();
+    return;
+  }
+  track(
+    (async () => {
+      const release = await aiPool().acquire(30_000);
+      try {
+        await work();
+      } finally {
+        release();
+      }
+    })().catch(failed),
+  );
+}
+
 export function enqueuePlanGeneration(request: BackgroundAiRequest): void {
   if (jobs().shuttingDown) throw new Error("runtime shutting down");
   track(runPlanGeneration(request));
@@ -172,7 +191,8 @@ async function runMaterialAnalysis(
       type: material.mimeType || "application/octet-stream",
       filePath,
     };
-    const { analysis, usage } = await analyzeDocument({
+    const { analysis } = await analyzeDocument({
+      onUsage: recordUsage,
       file,
       course: {
         name: course.name,
@@ -186,7 +206,7 @@ async function runMaterialAnalysis(
       ...config,
     });
     await setProcessingJobStage(jobId, "saving");
-    await saveDocumentAnalysis(materialId, analysis, activeRunId, usage);
+    await saveDocumentAnalysis(materialId, analysis, activeRunId);
     activeRunId = undefined;
     await clearProcessingFailure(jobId).catch(() => undefined);
   } catch (error) {
@@ -244,7 +264,8 @@ async function runCourseSynthesis(courseId: string, request: BackgroundAiRequest
     });
     await pinCustomUpstream(config.baseURL, Boolean(request.requestBaseUrl?.trim()));
     await setProcessingJobStage(jobId, "calling-model");
-    const { synthesis, usage } = await synthesizeCourse({
+    const { synthesis } = await synthesizeCourse({
+      onUsage: recordUsage,
       course: {
         name: course.name,
         code: course.code,
@@ -258,7 +279,7 @@ async function runCourseSynthesis(courseId: string, request: BackgroundAiRequest
       ...config,
     });
     await setProcessingJobStage(jobId, "saving");
-    await saveCourseSynthesis(courseId, synthesis, snapshot, usage);
+    await saveCourseSynthesis(courseId, synthesis, snapshot);
     await clearProcessingFailure(jobId).catch(() => undefined);
   } catch (error) {
     // 综合失败不改已有综合结果，但必须留下可见的原因（旧实现静默丢弃了它）。

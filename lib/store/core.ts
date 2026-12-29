@@ -3,6 +3,8 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { isImageMaterial } from "../material-file";
+import { repairInsightCards } from "../learning/insights";
 import { dataDirectoryInput } from "../config";
 import { migrateWorkspaceRaw } from "../workspace-migrations";
 import {
@@ -30,9 +32,6 @@ export function clamp(value: number, lower: number, upper: number): number {
 }
 
 /**
- * Batch 0a（P2）：从 workspace-store 机械抽取的最小 persistence closure。
- * 逐字搬家（锚点 + 括号配平脚本生成），无行为修改。
- *
  * 唯一性约束：writeTail / stateCache / uploadReconciliation / orphanSweeper
  * 四个模块级可变状态只允许存在于本文件。域模块（及过渡态的 workspace-store）
  * 一律从这里 import 读写原语，禁止复制状态或包装出第二份。
@@ -54,15 +53,18 @@ const STATE_LOCK_STALE_MS = 30_000;
 
 const ORPHAN_SWEEP_INTERVAL_MS = 10 * 60_000;
 
+let emptySnapshot: { file: string; day: string; updatedAt: string } | undefined;
 let writeTail: Promise<void> = Promise.resolve();
 let uploadReconciliation: Promise<void> | undefined;
 let orphanSweeper: NodeJS.Timeout | undefined;
 
 /**
  * 进程内读取缓存。每次 getWorkspace 都重新读盘 + 解析整份 JSON，在 2 秒轮询下
- * 会变成持续的全量 IO；这里用 mtime/size 判断文件是否真的变了。
+ * 会变成持续的全量 IO；这里用文件路径、inode、mtime 和 size 判断文件是否真的变了。
  */
-let stateCache: { state: WorkspaceState; mtimeMs: number; size: number } | undefined;
+let stateCache:
+  | { ino: number; filename: string; state: WorkspaceState; mtimeMs: number; size: number }
+  | undefined;
 
 function invalidateStateCache(): void {
   stateCache = undefined;
@@ -81,21 +83,23 @@ export class WorkspaceStoreError extends Error {
 export function getWorkspaceDataDirectory(): string {
   // The data root is deliberately configurable for self-hosting. It is used
   // only by Node runtime route handlers, never bundled into a client asset.
-  return path.resolve(
-    /* turbopackIgnore: true */ dataDirectoryInput() || path.join(process.cwd(), "data"),
-  );
+  return path.resolve(/* turbopackIgnore: true */ dataDirectoryInput() || "data");
 }
 
 export function getStatePath(): string {
-  return path.join(getWorkspaceDataDirectory(), STATE_FILENAME);
+  return path.join(/* turbopackIgnore: true */ getWorkspaceDataDirectory(), STATE_FILENAME);
 }
 
 export function getUploadsDirectory(): string {
-  return path.join(getWorkspaceDataDirectory(), UPLOAD_DIRECTORY);
+  return path.join(/* turbopackIgnore: true */ getWorkspaceDataDirectory(), UPLOAD_DIRECTORY);
 }
 
 export function getSharedDirectory(): string {
-  return path.join(getWorkspaceDataDirectory(), UPLOAD_DIRECTORY, "shared");
+  return path.join(
+    /* turbopackIgnore: true */ getWorkspaceDataDirectory(),
+    UPLOAD_DIRECTORY,
+    "shared",
+  );
 }
 
 export function now(): string {
@@ -224,9 +228,11 @@ export function isWorkspaceState(value: unknown): value is WorkspaceState {
 export function normalizeWorkspaceState(value: WorkspaceState): WorkspaceState {
   const empty = emptyWorkspace();
   const candidate = value as Partial<WorkspaceState>;
-  return {
+  const state: WorkspaceState = {
     ...empty,
     ...candidate,
+    revision:
+      Number.isSafeInteger(candidate.revision) && candidate.revision! >= 0 ? candidate.revision : 0,
     profile: {
       ...empty.profile,
       ...(candidate.profile && typeof candidate.profile === "object" ? candidate.profile : {}),
@@ -270,6 +276,14 @@ export function normalizeWorkspaceState(value: WorkspaceState): WorkspaceState {
     reminderState: sanitizeReminderState(candidate.reminderState),
     digestState: sanitizeDigestState(candidate.digestState),
   };
+  for (const material of state.materials) {
+    if (typeof material?.name !== "string" || !isImageMaterial(material)) continue;
+    material.pages = 1;
+    const analysis = state.documentAnalyses[material.id];
+    if (analysis) analysis.pageCount = 1;
+  }
+  repairInsightCards(state);
+  return state;
 }
 
 // ── F6：日历 token / 提醒状态 / digest 状态的确定性兜底 ────────────────
@@ -328,6 +342,7 @@ function sanitizeKnowledgeMastery(value: unknown): WorkspaceState["knowledgeMast
         ...(intervalDays !== undefined ? { intervalDays } : {}),
         ...(ease !== undefined ? { ease } : {}),
         ...(due ? { due } : {}),
+        ...(record.rescheduled === true ? { rescheduled: true } : {}),
       };
     }
     if (Object.keys(bucket).length) result[courseId] = bucket;
@@ -383,8 +398,17 @@ function sanitizeDigestState(value: unknown): WorkspaceState["digestState"] {
     /^\d{4}-W\d{2}$/.test(value.lastWeeklyDigestWeek)
       ? value.lastWeeklyDigestWeek
       : undefined;
-  if (!lastDailyDigestDate && !lastWeeklyDigestWeek) return undefined;
+  const r = value.reservation;
+  const reservation =
+    isRecord(r) &&
+    typeof r.id === "string" &&
+    typeof r.expiresAt === "number" &&
+    r.expiresAt > Date.now()
+      ? { id: r.id, expiresAt: r.expiresAt }
+      : undefined;
+  if (!lastDailyDigestDate && !lastWeeklyDigestWeek && !reservation) return undefined;
   return {
+    ...(reservation ? { reservation } : {}),
     ...(lastDailyDigestDate ? { lastDailyDigestDate } : {}),
     ...(lastWeeklyDigestWeek ? { lastWeeklyDigestWeek } : {}),
   };
@@ -558,6 +582,12 @@ export async function ensureDirectories(): Promise<void> {
 }
 
 export async function readWorkspaceInternal(): Promise<WorkspaceState> {
+  // 首次清扫与写入共用锁，导入时不能在附件校验之前按旧索引删除文件。
+  await reconcileUploadDirectoryOnce();
+  return readWorkspaceSnapshot();
+}
+
+async function readWorkspaceSnapshot(): Promise<WorkspaceState> {
   await ensureDirectories();
   const cached = await readCachedWorkspace();
   if (cached) {
@@ -566,7 +596,14 @@ export async function readWorkspaceInternal(): Promise<WorkspaceState> {
   }
   let state: WorkspaceState;
   try {
-    const raw = await readFile(getStatePath(), "utf8");
+    const handle = await open(/* turbopackIgnore: true */ getStatePath(), "r");
+    let raw: string, info;
+    try {
+      raw = await handle.readFile("utf8");
+      info = await handle.stat();
+    } finally {
+      await handle.close();
+    }
     const parsed = JSON.parse(raw) as unknown;
     const upgraded = await upgradeWorkspaceIfNeeded(parsed, raw);
     if (!isWorkspaceState(upgraded))
@@ -575,12 +612,23 @@ export async function readWorkspaceInternal(): Promise<WorkspaceState> {
         500,
       );
     state = normalizeWorkspaceState(upgraded);
+    if (parsed === upgraded)
+      stateCache = {
+        filename: getStatePath(),
+        state,
+        mtimeMs: info.mtimeMs,
+        size: info.size,
+        ino: info.ino,
+      };
   } catch (error) {
     if (!isNodeError(error, "ENOENT")) throw error;
     state = emptyWorkspace();
+    const file = getStatePath(),
+      day = workspaceToday(state);
+    if (emptySnapshot?.file === file && emptySnapshot.day === day)
+      state.updatedAt = emptySnapshot.updatedAt;
+    else emptySnapshot = { file, day, updatedAt: state.updatedAt };
   }
-  await rememberWorkspaceState(state);
-  await reconcileUploadDirectoryOnce(state);
   scheduleOrphanSweep();
   return state;
 }
@@ -588,23 +636,20 @@ export async function readWorkspaceInternal(): Promise<WorkspaceState> {
 async function readCachedWorkspace(): Promise<WorkspaceState | undefined> {
   if (!stateCache) return undefined;
   try {
-    const info = await stat(getStatePath());
-    if (info.mtimeMs === stateCache.mtimeMs && info.size === stateCache.size)
+    const info = await stat(/* turbopackIgnore: true */ getStatePath());
+    if (
+      stateCache &&
+      stateCache.filename === getStatePath() &&
+      info.ino === stateCache.ino &&
+      info.mtimeMs === stateCache.mtimeMs &&
+      info.size === stateCache.size
+    )
       return stateCache.state;
   } catch {
     // 文件被外部删除或暂不可读：退回正常读取路径。
   }
   invalidateStateCache();
   return undefined;
-}
-
-async function rememberWorkspaceState(state: WorkspaceState): Promise<void> {
-  try {
-    const info = await stat(getStatePath());
-    stateCache = { state, mtimeMs: info.mtimeMs, size: info.size };
-  } catch {
-    invalidateStateCache();
-  }
 }
 
 /**
@@ -620,9 +665,16 @@ function scheduleOrphanSweep(): void {
 }
 
 export async function sweepOrphanUploads(): Promise<number> {
-  uploadReconciliation = undefined;
-  const state = await getWorkspace();
-  return reconcileUploadDirectory(state);
+  return withStateFileLock(async () => {
+    // 恢复时可能先放回附件，再导入 JSON。没有索引时无法判定孤儿。
+    try {
+      await stat(/* turbopackIgnore: true */ getStatePath());
+    } catch (error) {
+      if (isNodeError(error, "ENOENT")) return 0;
+      throw error;
+    }
+    return reconcileUploadDirectory(await readWorkspaceSnapshot());
+  });
 }
 
 /**
@@ -635,7 +687,10 @@ async function upgradeWorkspaceIfNeeded(parsed: unknown, raw: string): Promise<u
   const version = typeof candidate.version === "number" ? candidate.version : 1;
   if (version >= WORKSPACE_SCHEMA_VERSION) return parsed;
   const { state } = migrateWorkspaceRaw(candidate, WORKSPACE_SCHEMA_VERSION);
-  const backupPath = path.join(getWorkspaceDataDirectory(), `workspace.v${version}.bak.json`);
+  const backupPath = path.join(
+    /* turbopackIgnore: true */ getWorkspaceDataDirectory(),
+    `workspace.v${version}.bak.json`,
+  );
   await writeFile(backupPath, raw, { encoding: "utf8", flag: "wx" }).catch((error: unknown) => {
     if (!isNodeError(error, "EEXIST")) throw error;
   });
@@ -643,28 +698,61 @@ async function upgradeWorkspaceIfNeeded(parsed: unknown, raw: string): Promise<u
   return state;
 }
 
-function reconcileUploadDirectoryOnce(state: WorkspaceState): Promise<void> {
+function reconcileUploadDirectoryOnce(): Promise<void> {
   if (uploadReconciliation) return uploadReconciliation;
-  uploadReconciliation = reconcileUploadDirectory(state).then(
+  uploadReconciliation = sweepOrphanUploads().then(
     () => undefined,
     () => undefined,
   );
   return uploadReconciliation;
 }
 
-async function reconcileUploadDirectory(state: WorkspaceState): Promise<number> {
-  const uploads = await sweepDirectory(
-    getUploadsDirectory(),
-    new Set(state.materials.map((material) => material.objectKey)),
-  );
-  const shared = await sweepDirectory(
-    getSharedDirectory(),
-    new Set(state.sharedMaterialRecords.map((record) => record.objectKey)),
-  );
-  return uploads + shared;
+// A pre-import snapshot is a live reference to its immutable uploads. If a
+// snapshot cannot be read, defer deletion instead of guessing what it owned.
+async function retainedFiles(state: WorkspaceState) {
+  const uploads = new Set<string>();
+  const shared = new Set<string>();
+  function include(snapshot: WorkspaceState) {
+    for (const item of snapshot.materials) uploads.add(item.objectKey);
+    for (const item of snapshot.sharedMaterialRecords ?? []) {
+      if (item.status !== "已归档") shared.add(item.objectKey);
+    }
+  }
+  include(state);
+  const root = getWorkspaceDataDirectory();
+  for (const name of await readdir(/* turbopackIgnore: true */ root)) {
+    if (/^workspace\.pre-import-.*\.json$/.test(name)) {
+      include(
+        JSON.parse(await readFile(path.join(/* turbopackIgnore: true */ root, name), "utf8")),
+      );
+    }
+  }
+  return { uploads, shared };
 }
 
-const UPLOAD_OBJECT_PATTERN =
+export async function removeUnreferencedFiles(keys: string[], shared = false) {
+  if (!keys.length) return;
+  // Re-check after the mutation, under the same lock as an interleaved restore.
+  await withStateFileLock(async () => {
+    const refs = await retainedFiles(await readWorkspaceSnapshot());
+    const keep = shared ? refs.shared : refs.uploads;
+    const dir = shared ? getSharedDirectory() : getUploadsDirectory();
+    for (const key of keys) {
+      if (UPLOAD_OBJECT_PATTERN.test(key) && !keep.has(key))
+        await unlink(path.join(/* turbopackIgnore: true */ dir, key)).catch(() => undefined);
+    }
+  }).catch(() => undefined); // periodic sweep retries
+}
+
+async function reconcileUploadDirectory(state: WorkspaceState): Promise<number> {
+  const refs = await retainedFiles(state);
+  return (
+    (await sweepDirectory(getUploadsDirectory(), refs.uploads)) +
+    (await sweepDirectory(getSharedDirectory(), refs.shared))
+  );
+}
+
+export const UPLOAD_OBJECT_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(?:pdf|ppt|pptx|doc|docx|jpg|jpeg|png|webp)$/i;
 
 async function sweepDirectory(directory: string, referenced: Set<string>): Promise<number> {
@@ -696,6 +784,18 @@ async function sweepDirectory(directory: string, referenced: Set<string>): Promi
   return removed;
 }
 
+/** Windows 读句柄可能短暂阻止替换。只重试已同步的同一份文件，绝不重放业务写入。 */
+export async function retryWindowsRename(replace: () => Promise<void>) {
+  for (let retry = 0; ; retry++) {
+    try {
+      return await replace();
+    } catch (error) {
+      if (retry >= 5 || (!isNodeError(error, "EPERM") && !isNodeError(error, "EBUSY"))) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 20 * 2 ** retry));
+    }
+  }
+}
+
 async function writeWorkspaceInternal(state: WorkspaceState): Promise<void> {
   await ensureDirectories();
   invalidateStateCache();
@@ -712,10 +812,17 @@ async function writeWorkspaceInternal(state: WorkspaceState): Promise<void> {
   } finally {
     await handle.close();
   }
-  await rename(temporaryPath, statePath);
+  const replace = () => rename(temporaryPath, statePath);
+  try {
+    if (process.platform === "win32") await retryWindowsRename(replace);
+    else await replace();
+  } catch (error) {
+    await unlink(temporaryPath).catch(() => undefined);
+    throw error;
+  }
   stateCache = undefined;
   try {
-    const directory = await open(getWorkspaceDataDirectory(), "r");
+    const directory = await open(/* turbopackIgnore: true */ getWorkspaceDataDirectory(), "r");
     try {
       await directory.sync();
     } finally {
@@ -735,7 +842,15 @@ async function withStateFileLock<T>(operation: () => Promise<T>): Promise<T> {
       const handle = await open(lockPath, "wx");
       try {
         await handle.writeFile(`${process.pid}\n`, "utf8");
-        return await operation();
+        const heartbeat = setInterval(() => {
+          const date = new Date();
+          void handle.utimes(date, date).catch(() => undefined);
+        }, STATE_LOCK_STALE_MS / 3);
+        try {
+          return await operation();
+        } finally {
+          clearInterval(heartbeat);
+        }
       } finally {
         await handle.close().catch(() => undefined);
         await unlink(lockPath).catch(() => undefined);
@@ -758,7 +873,10 @@ async function withStateFileLock<T>(operation: () => Promise<T>): Promise<T> {
 /** Real read/write probe used by /api/health. It never touches user state. */
 export async function checkWorkspaceStorage(): Promise<void> {
   await ensureDirectories();
-  const probePath = path.join(getWorkspaceDataDirectory(), `.health-${randomUUID()}.tmp`);
+  const probePath = path.join(
+    /* turbopackIgnore: true */ getWorkspaceDataDirectory(),
+    `.health-${randomUUID()}.tmp`,
+  );
   try {
     await writeFile(probePath, "ok\n", { encoding: "utf8", flag: "wx" });
     await readFile(probePath, "utf8");
@@ -793,7 +911,10 @@ export async function mutateWorkspaceConditionally<T>(
 ): Promise<T> {
   const run = writeTail.then(async () =>
     withStateFileLock(async () => {
-      const state = await readWorkspaceInternal();
+      const previous = await readWorkspaceSnapshot();
+      const state = clone(previous);
+      state.revision = (previous.revision ?? 0) + 1;
+      state.updatedAt = now();
       let mutation: ConditionalWorkspaceMutation<T>;
       try {
         mutation = await mutator(state);
@@ -804,10 +925,10 @@ export async function mutateWorkspaceConditionally<T>(
         throw error;
       }
       if (mutation.changed) {
-        state.updatedAt = now();
         await writeWorkspaceInternal(state);
       } else {
-        invalidateStateCache();
+        state.updatedAt = previous.updatedAt;
+        state.revision = previous.revision;
       }
       return mutation.result;
     }),

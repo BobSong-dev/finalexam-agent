@@ -42,6 +42,16 @@ test("generated plan respects every day capacity", () => {
   assert.ok(isCapacityRespected(plan, availability));
 });
 
+test("无考点时，首次复习理由不把课程初始值当作实测掌握度", () => {
+  const plan = buildAdaptivePlan({
+    courses: [{ ...courses[0]!, mastery: 0 }],
+    availability,
+    fromDate: "2026-12-09",
+  });
+  assert.match(plan[0]!.reason, /尚无考点证据/);
+  assert.doesNotMatch(plan[0]!.reason, /掌握度/);
+});
+
 test("urgent weak course receives the first task", () => {
   const plan = buildAdaptivePlan({ courses, availability, fromDate: "2026-12-09" });
   assert.equal(plan[0]?.courseId, "urgent");

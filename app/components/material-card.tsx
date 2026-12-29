@@ -3,15 +3,11 @@
 import type { Material } from "@/lib/types";
 import { formatDateTime } from "../ui-helpers";
 
-const FILE_LABEL: Record<Material["kind"], string> = {
-  试卷: "PDF",
-  课件: "PPT",
-  题库: "DOC",
-  讲义: "IMG",
-};
+import { fileLabel } from "@/lib/material-file";
 
 export default function MaterialCard({
   material,
+  timeZone,
   busy,
   hasAnalysis,
   onDownload,
@@ -21,6 +17,7 @@ export default function MaterialCard({
   onDelete,
 }: {
   material: Material;
+  timeZone: string;
   busy: boolean;
   /** 存在完整分析结果时展示「完整分析」。 */
   hasAnalysis: boolean;
@@ -32,17 +29,19 @@ export default function MaterialCard({
 }) {
   return (
     <article className="material-card">
-      <div className={`file-icon ${material.kind}`}>{FILE_LABEL[material.kind]}</div>
+      <div className={`file-icon ${material.kind}`}>
+        {fileLabel(material.name, material.mimeType)}
+      </div>
       <div>
         <div className="material-title">
           <b>{material.name}</b>
         </div>
         <p>
           {material.pages ? `${material.pages} 页 · ` : ""}
-          {formatDateTime(material.createdAt)}
+          {formatDateTime(material.createdAt, timeZone)}
         </p>
         <small className={`status ${material.status}`}>{material.status}</small>
-        <em>{material.source}</em>
+        {!material.error && <em>{material.source}</em>}
         {material.error && <em className="material-error">{material.error}</em>}
       </div>
       <div className="material-actions">

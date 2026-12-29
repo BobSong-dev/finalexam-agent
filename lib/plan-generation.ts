@@ -1,4 +1,5 @@
 import "server-only";
+import { recordUsage } from "./ai-usage";
 
 import {
   generateStudyPlan,
@@ -37,13 +38,17 @@ export async function generateAndSavePlan(request: PlanGenerationRequest): Promi
   const reservation = await beginPlanGeneration();
   try {
     const { context } = reservation;
-    const knownFocuses = new Set(
-      context.aiCourses.flatMap((course) => [
-        ...course.insights.map((insight) => insight.title),
-        ...course.recentMisses.map((miss) => miss.topic),
+    const knownFocuses = new Map(
+      context.aiCourses.map((course) => [
+        course.code,
+        new Set([
+          ...course.insights.map((insight) => insight.title),
+          ...course.recentMisses.map((miss) => miss.topic),
+        ]),
       ]),
     );
-    const { entries, usage } = await generateStudyPlan({
+    const { entries } = await generateStudyPlan({
+      onUsage: recordUsage,
       courses: context.aiCourses,
       availability: context.availability,
       model,
@@ -60,7 +65,7 @@ export async function generateAndSavePlan(request: PlanGenerationRequest): Promi
     if (!tasks.length && totalCapacity > 0) {
       throw new WorkspaceStoreError("AI 生成的计划没有可用任务，请调整资料或重试。", 502);
     }
-    return await replacePlanWithGeneratedPlan(tasks, reservation, usage);
+    return await replacePlanWithGeneratedPlan(tasks, reservation);
   } catch (error) {
     await abandonPlanGeneration(reservation.runId).catch(() => undefined);
     throw error;

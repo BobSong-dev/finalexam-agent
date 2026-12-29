@@ -69,7 +69,11 @@ function normalizeNotificationPrefs(
     if (typeof input[key] !== "boolean")
       throw new WorkspaceStoreError(`通知偏好 ${key} 必须是布尔值。`, 400);
   }
-  return { ...input };
+  return {
+    dailyDigest: input.dailyDigest,
+    weeklyDigest: input.weeklyDigest,
+    riskAlerts: input.riskAlerts,
+  };
 }
 
 function prepareProfileUpdate(

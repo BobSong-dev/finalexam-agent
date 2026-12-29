@@ -30,6 +30,9 @@ services:
       - "${FINALE_BIND_HOST:-127.0.0.1}:${PORT:-3000}:3000"
     environment:
       FINALE_DATA_DIR: /app/data
+      FINALE_CRON_SECRET: ${FINALE_CRON_SECRET:-}
+      FINALE_PUBLIC_BASE_URL: ${FINALE_PUBLIC_BASE_URL:-}
+      FINALE_ENABLE_COMMUNITY: ${FINALE_ENABLE_COMMUNITY:-false}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_MODEL: ${OPENAI_MODEL:-gpt-5-mini}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
@@ -68,6 +71,7 @@ services:
     volumes:
       - finale-data:/data:ro
       - finale-backups:/backup
+      - ./scripts/create-backup.sh:/opt/create-backup.sh:ro
     command:
       - sh
       - -c
@@ -75,18 +79,15 @@ services:
         set -eu
         mkdir -p /backup
         while true; do
-          name="finale-data-$$(date -u +%Y%m%dT%H%M%SZ).tgz"
-          tar -czf "/backup/$$name" -C /data .
-          if ! tar -tzf "/backup/$$name" | grep -qx "./workspace.json"; then
-            echo "backup is missing workspace.json; keeping the archive for inspection" >&2
-          else
-            sha256sum "/backup/$$name" > "/backup/$$name.sha256"
-            echo "wrote /backup/$$name"
+          if ! sh /opt/create-backup.sh; then
+            echo "backup incomplete, keeping earlier archives" >&2
+            sleep 60
+            continue
           fi
           keep="$${BACKUP_KEEP:-14}"
           if [ "$$keep" -gt 0 ] 2>/dev/null; then
             ls -1t /backup/finale-data-*.tgz 2>/dev/null | tail -n +$$((keep + 1)) | while IFS= read -r stale; do
-              rm -f "$$stale" "$$stale.sha256"
+              rm -f "$$stale" "$$stale.sha256" "$$stale.files.sha256"
               echo "pruned $$stale"
             done
           fi

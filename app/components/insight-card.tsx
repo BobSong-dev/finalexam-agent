@@ -1,14 +1,19 @@
 "use client";
+import MathText from "./math-text";
 
 import { useState } from "react";
 import type { Insight } from "@/lib/types";
+import type { MasteryExplanation } from "@/lib/learning/mastery";
+import MasteryDetails from "./mastery-details";
 import TutorPanel from "./tutor-panel";
 
 export default function InsightCard({
   insight,
+  mastery,
   onToggleHidden,
 }: {
   insight: Insight;
+  mastery: MasteryExplanation;
   /** 忽略这个考点（不删除分析结果，可随时恢复）。 */
   onToggleHidden: () => void;
 }) {
@@ -16,13 +21,17 @@ export default function InsightCard({
   return (
     <article>
       <div className="insight-title">
-        <span className={`trend ${insight.trend}`}>{insight.trend}</span>
+        <span className={`trend ${insight.trend}`}>
+          {insight.trend === "已掌握" ? mastery.status : insight.trend}
+        </span>
         <h3>{insight.title}</h3>
         <strong>
           重要度 {insight.importance}/5 · 出现 {insight.frequency} 份
         </strong>
       </div>
-      <p>{insight.summary}</p>
+      <p>
+        <MathText text={insight.summary} />
+      </p>
       <div className="source-links">
         {insight.sources.map((source) => (
           <span className="source-link" key={source}>
@@ -30,13 +39,7 @@ export default function InsightCard({
           </span>
         ))}
       </div>
-      <div className="mastery-inline">
-        <span>掌握度</span>
-        <div className="bar">
-          <i style={{ width: `${insight.mastery}%` }} />
-        </div>
-        <b>{insight.mastery}%</b>
-      </div>
+      <MasteryDetails value={mastery} />
       <div className="insight-actions">
         <button
           className="text-button tutor-trigger"
@@ -50,7 +53,7 @@ export default function InsightCard({
           忽略这个考点
         </button>
       </div>
-      {tutorOpen && <TutorPanel insight={insight} />}
+      {tutorOpen && <TutorPanel mastery={mastery} insight={insight} />}
     </article>
   );
 }

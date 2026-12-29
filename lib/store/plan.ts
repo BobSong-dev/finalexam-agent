@@ -11,16 +11,20 @@ import {
   DEFAULT_STUDY_DAY_START,
 } from "./core";
 import { appendAudit } from "./audit";
-import { recentMissedTopics } from "./review";
+import { hiddenKnowledgeKeys, recentMissedTopics } from "./review";
 import {
   MISSED_TASKS_LIMIT,
   collectMissedTasksInState,
+  freeStart,
+  clockTimeToMinutes,
+  refreshWindowInState,
   isValidClockTime,
   rebuildTasksInState,
-  taskCompletionIdentity,
+  fitSchedule,
+  earliestToday,
 } from "./scheduling";
 import { applyAiUsage } from "./usage";
-import { insightImportance } from "../plan-engine";
+import { insightImportance, planCourseCode } from "../plan-engine";
 import { normalizeKnowledgeKey } from "../knowledge";
 import type { AiPlanCourse, AiTokenUsage } from "../ai-types";
 import type { KnowledgeMasteryRecord, StudyTask } from "../types";
@@ -28,18 +32,14 @@ import type { Availability, Course } from "../types";
 import type { WorkspaceState } from "../workspace-types";
 
 /**
- * Batch 9（P2）：计划 domain（生成租约/CAS、错过补做、本地重排、
- * AI 计划物化、任务完成切换）。逐字搬家（自 workspace-store），无行为修改。
- *
- * 最高优先级 invariant：
+ * AI 计划租约和写入约束：
  * - begin/abandon/replace 的 generation reservation（runId=randomUUID）、
  *   inputHash（有效输入快照的 sha256）、CAS 双校验（lease 匹配 + 当前
  *   inputHash 重算）、409 文案与清理方式逐字保持；
  * - replacePlanWithGeneratedPlan 全部步骤（CAS×2 → collectMissed →
  *   completion identity 保留 → 写入 → planSource → 清 lease → usage →
  *   audit）在同一次 mutateWorkspace callback 内按原顺序执行；
- * - setTaskCompletion 双向切换与审计语义保持（此处曾有 P0「只能完成
- *   不能撤销」真实 bug，逻辑零改动）。
+ * - 完成和撤销任务时都要追加审计记录。
  *
  * 依赖方向：plan → core / audit / scheduling / review / usage / plan-engine /
  * knowledge / types；禁止依赖 workspace-store 或其他 domain。
@@ -60,13 +60,16 @@ export interface PlanGenerationReservation {
 
 function createPlanGenerationContext(state: WorkspaceState): PlanGenerationContext {
   const insightsByCourse = new Map<string, AiPlanCourse["insights"]>();
-  const ranked = [...state.insights].sort(
-    (left, right) =>
-      right.frequency - left.frequency ||
-      insightImportance(right) - insightImportance(left) ||
-      left.mastery - right.mastery ||
-      left.title.localeCompare(right.title),
-  );
+  const hidden = new Set(state.hiddenInsights);
+  const ranked = state.insights
+    .filter((i) => !hidden.has(i.id))
+    .sort(
+      (left, right) =>
+        right.frequency - left.frequency ||
+        insightImportance(right) - insightImportance(left) ||
+        left.mastery - right.mastery ||
+        left.title.localeCompare(right.title),
+    );
   for (const insight of ranked) {
     const list = insightsByCourse.get(insight.courseId) ?? [];
     if (list.length < 8) {
@@ -90,7 +93,7 @@ function createPlanGenerationContext(state: WorkspaceState): PlanGenerationConte
   return {
     aiCourses: state.courses.map((course) => ({
       name: course.name,
-      code: course.code,
+      code: planCourseCode(course, state.courses),
       examDate: course.examDate,
       priority: course.priority,
       mastery: course.mastery,
@@ -134,6 +137,7 @@ function planGenerationInputHash(context: PlanGenerationContext): string {
  */
 export async function beginPlanGeneration(): Promise<PlanGenerationReservation> {
   return mutateWorkspace((state) => {
+    refreshWindowInState(state);
     const context = createPlanGenerationContext(state);
     const runId = randomUUID();
     const inputHash = planGenerationInputHash(context);
@@ -185,8 +189,8 @@ export async function rescheduleMissedTasks(
         correct: 0,
       };
       record.due = today;
-      // 补做不算一次练习：保持 attempts 不变，只在到期日上体现。
-      record.attempts = Math.max(record.attempts, 1);
+      // 补做只设置到期日，不生成虚假的判分记录。
+      if (!record.attempts) record.rescheduled = true;
       bucket[key] = record;
     }
     const remaining = state.missedTasks.filter(
@@ -214,19 +218,10 @@ export async function rebuildPlan(): Promise<WorkspaceState> {
  * tasks whose scheduling identity still describes the same work, mirroring the
  * deterministic rebuild path.
  */
-/** rescue 模式的审计与语义元数据（经 replacePlanWithGeneratedPlan 复用 CAS 时传入）。 */
-export interface RescueApplyMetadata {
-  riskIds: string[];
-  changedTaskIds: string[];
-  beforeCount: number;
-  afterCount: number;
-}
-
 export async function replacePlanWithGeneratedPlan(
   tasks: StudyTask[],
   reservation: Pick<PlanGenerationReservation, "runId" | "inputHash">,
   usage?: AiTokenUsage,
-  rescue?: RescueApplyMetadata,
 ): Promise<WorkspaceState> {
   return mutateWorkspace((state) => {
     const activeLease = state.planGenerationLease;
@@ -242,28 +237,22 @@ export async function replacePlanWithGeneratedPlan(
       throw new WorkspaceStoreError("计划生成期间学习数据发生变化，请重新生成。", 409);
     }
     collectMissedTasksInState(state);
-    const completedTaskIdentities = new Set(
-      state.tasks.filter((task) => task.status === "已完成").map(taskCompletionIdentity),
+    const hiddenByCourse = new Map(
+      state.courses.map((c) => [c.id, hiddenKnowledgeKeys(state, c.id)]),
     );
-    state.tasks = tasks.map((task) => ({
-      ...task,
-      status: completedTaskIdentities.has(taskCompletionIdentity(task)) ? "已完成" : "待完成",
-    }));
+    const visible = tasks.filter(
+      (task) =>
+        !task.knowledge ||
+        !hiddenByCourse.get(task.courseId)?.has(normalizeKnowledgeKey(task.knowledge)),
+    );
+    if (tasks.length && !visible.length)
+      throw new WorkspaceStoreError("生成的计划只包含已隐藏考点，请重新生成。", 502);
+    state.tasks = fitSchedule(state, visible);
     state.planSource = "ai";
     delete state.planGenerationLease;
     applyAiUsage(state, usage);
-    if (rescue) {
-      // rescue 审计只记结构化结果，不落 AI 原文，避免 audit 膨胀。
-      appendAudit(state, "plan.rescue_applied", "workspace", {
-        riskIds: rescue.riskIds.length,
-        changedTaskIds: rescue.changedTaskIds.length,
-        beforeCount: rescue.beforeCount,
-        afterCount: rescue.afterCount,
-      });
-    } else {
-      appendAudit(state, "plan.generated_ai", "workspace", { tasks: state.tasks.length });
-    }
-    return clone(state);
+    appendAudit(state, "plan.generated_ai", "workspace", { tasks: state.tasks.length });
+    return state;
   });
 }
 
@@ -273,7 +262,7 @@ export async function setTaskCompletion(id: string, completed: boolean): Promise
     if (!task) throw new WorkspaceStoreError("未找到学习任务。", 404);
     task.status = completed ? "已完成" : "待完成";
     appendAudit(state, completed ? "task.completed" : "task.reopened", id);
-    return clone(state);
+    return state;
   });
 }
 
@@ -318,9 +307,16 @@ export interface RescueContext {
     byCourse: Array<{ courseId: string; count: number }>;
     topics: string[];
   };
+  dayStart?: string;
+  todayStartMinutes?: number;
   existingTasks: Array<{
+    start?: string;
+    reason?: string;
+    intent?: StudyTask["intent"];
+    reviewKind?: StudyTask["reviewKind"];
     taskId: string;
     courseId: string;
+    examDate?: string;
     date: string;
     duration: number;
     type: string;
@@ -365,14 +361,21 @@ export function buildRescueContext(
         .map((task) => (task.knowledge || task.title).slice(0, 60))
         .slice(0, 10),
     },
+    dayStart: state.profile.studyDayStart,
+    todayStartMinutes: earliestToday(state.profile.timezone),
     existingTasks: state.tasks.map((task) => ({
+      start: task.start,
+      reason: task.reason,
+      intent: task.intent,
+      reviewKind: task.reviewKind,
       taskId: task.id,
+      examDate: state.courses.find((c) => c.id === task.courseId)?.examDate,
       courseId: task.courseId,
       date: task.date,
       duration: task.duration,
       type: task.type,
       status: task.status,
-      title: task.title.slice(0, 120),
+      title: task.title,
       ...(task.knowledge ? { knowledge: task.knowledge } : {}),
     })),
     availability: state.availability.map((day) => ({ date: day.date, minutes: day.minutes })),
@@ -390,24 +393,25 @@ export interface RescueTransformResult {
  *   减去该日未变更任务的已排分钟，保证不超 availability）；
  * - DROP_LOW_PRIORITY：移除该任务（已完成任务拒绝删除，由 validate 保证）；
  * - SPLIT_TASK：拆为两个半时长任务（下限 15 分钟），原位顺序排布。
- * 完成状态经 replacePlanWithGeneratedPlan 的 completionIdentity 机制保留。
+ * 保留未变更任务的原始字段，跳过已完成任务。
  */
 export function transformTasksByRescueProposal(
   context: RescueContext,
   proposal: RescuePlanProposal,
 ): RescueTransformResult {
   const tasks = context.existingTasks.map((entry) => {
-    const source = entry as typeof entry & Partial<StudyTask>;
     return {
       id: entry.taskId,
       courseId: entry.courseId,
       date: entry.date,
-      start: source.start ?? "18:30",
+      start: entry.start ?? "18:30",
       duration: entry.duration,
       title: entry.title,
       type: entry.type as StudyTask["type"],
       status: entry.status as StudyTask["status"],
-      reason: source.reason ?? "",
+      reason: entry.reason ?? "",
+      ...(entry.intent ? { intent: entry.intent } : {}),
+      ...(entry.reviewKind ? { reviewKind: entry.reviewKind } : {}),
       ...(entry.knowledge ? { knowledge: entry.knowledge } : {}),
     } satisfies StudyTask;
   });
@@ -423,7 +427,12 @@ export function transformTasksByRescueProposal(
       continue;
     }
     if (change.type === "SPLIT_TASK") {
-      const half = Math.max(15, Math.round(target.duration / 2));
+      if (target.duration < 30)
+        throw new WorkspaceStoreError("不足 30 分钟的任务不能再拆分。", 409);
+      const half = Math.floor(target.duration / 2);
+      const rest = target.duration - half;
+      if (clockTimeToMinutes(target.start) + half >= 1440)
+        throw new WorkspaceStoreError("跨日任务请先移动再拆分。", 409);
       const base = target.start;
       const secondStart = shiftClock(base, half);
       target.duration = half;
@@ -431,6 +440,7 @@ export function transformTasksByRescueProposal(
         ...target,
         id: `${target.id}-split-${randomUUID().slice(0, 8)}`,
         start: secondStart,
+        duration: rest,
       };
       byId.set(split.id, split);
       changed.add(change.taskId);
@@ -441,18 +451,26 @@ export function transformTasksByRescueProposal(
     for (const task of byId.values()) {
       plannedByDate.set(task.date, (plannedByDate.get(task.date) ?? 0) + task.duration);
     }
-    const targetDate = [...context.availability]
-      .sort((left, right) => left.date.localeCompare(right.date))
-      .find((day) => {
-        const planned =
-          day.date === target.date
-            ? (plannedByDate.get(day.date) ?? 0) - target.duration
-            : (plannedByDate.get(day.date) ?? 0);
-        return day.date >= context.today && planned + target.duration <= day.minutes;
-      });
-    if (targetDate && targetDate.date !== target.date) {
-      target.date = targetDate.date;
+    const exam =
+      context.existingTasks.find((t) => t.taskId === target.id)?.examDate ??
+      context.courses.find((c) => c.courseId === target.courseId)?.examDate;
+    for (const day of [...context.availability].sort((a, b) => a.date.localeCompare(b.date))) {
+      if (day.date === target.date || day.date < context.today || (exam && day.date > exam))
+        continue;
+      if ((plannedByDate.get(day.date) ?? 0) + target.duration > day.minutes) continue;
+      const start = freeStart(
+        [...byId.values()].filter((t) => t.date === day.date),
+        target.duration,
+        Math.max(
+          clockTimeToMinutes(context.dayStart ?? "18:30"),
+          day.date === context.today ? (context.todayStartMinutes ?? 0) : 0,
+        ),
+      );
+      if (!start) continue;
+      target.date = day.date;
+      target.start = start;
       changed.add(change.taskId);
+      break;
     }
   }
   const result = [...byId.values()].sort(
@@ -475,66 +493,36 @@ export interface ApplyRescueResult {
 }
 
 /**
- * 应用 rescue（用户已确认）：服务端重读 workspace 并重算事实，proposal
- * 在当前任务集上重新校验后经 beginPlanGeneration → 确定性变换 →
- * replacePlanWithGeneratedPlan（CAS 复用）落盘。任何一步失败释放租约。
+ * 应用时在同一个写锁内检查版本、重建上下文、变换任务并记审计。
  */
 export async function applyRescueProposal(
   proposal: RescuePlanProposal,
   riskIds: string[],
+  expectedRevision?: number,
 ): Promise<ApplyRescueResult> {
-  const state = await getWorkspaceForRescue();
-  const beforeTransform = state.tasks.map((task) => task);
-  const reservation = await beginPlanGeneration();
-  try {
-    const context = buildRescueContext(
-      state,
-      riskIds.map((id) => ({
-        id,
-        type: "",
-        severity: "",
-        score: 0,
-        reasons: [],
-        metrics: {},
-        courseName: "",
-      })),
-      workspaceToday(state),
-    );
-    const { tasks, changedTaskIds } = transformTasksByRescueProposal(
-      {
-        ...context,
-        existingTasks: beforeTransform.map((task) => ({
-          taskId: task.id,
-          courseId: task.courseId,
-          date: task.date,
-          duration: task.duration,
-          type: task.type,
-          status: task.status,
-          title: task.title,
-          ...(task.knowledge ? { knowledge: task.knowledge } : {}),
-        })),
-      },
-      proposal,
-    );
-    const workspace = await replacePlanWithGeneratedPlan(tasks, reservation, undefined, {
-      riskIds,
-      changedTaskIds,
-      beforeCount: beforeTransform.length,
+  return mutateWorkspace((state) => {
+    if (expectedRevision !== undefined && expectedRevision !== (state.revision ?? 1) - 1)
+      throw new WorkspaceStoreError("工作区已变化，请重新预览。", 409);
+    const context = buildRescueContext(state, [], workspaceToday(state));
+    const { tasks, changedTaskIds } = transformTasksByRescueProposal(context, proposal);
+    if (changedTaskIds.length !== proposal.changes.length)
+      throw new WorkspaceStoreError("没有合适的空闲时段或任务已变化，请重新预览。", 409);
+    for (const day of state.availability) {
+      const minutes = (list: StudyTask[]) =>
+        list.filter((t) => t.date === day.date).reduce((n, t) => n + t.duration, 0);
+      if (minutes(tasks) > Math.max(day.minutes, minutes(state.tasks)))
+        throw new WorkspaceStoreError("抢救方案超过每日容量，请重新预览。", 409);
+    }
+    const beforeCount = state.tasks.length;
+    delete state.planGenerationLease;
+    state.tasks = tasks;
+    state.planSource = "ai";
+    appendAudit(state, "plan.rescue_applied", "workspace", {
+      riskIds: riskIds.length,
+      changedTaskIds: changedTaskIds.length,
+      beforeCount,
       afterCount: tasks.length,
     });
-    return {
-      workspace,
-      changedTaskIds,
-      beforeCount: beforeTransform.length,
-      afterCount: tasks.length,
-    };
-  } catch (error) {
-    await abandonPlanGeneration(reservation.runId).catch(() => undefined);
-    throw error;
-  }
-}
-
-async function getWorkspaceForRescue(): Promise<WorkspaceState> {
-  const { getWorkspace } = await import("./core");
-  return getWorkspace();
+    return { workspace: state, changedTaskIds, beforeCount, afterCount: tasks.length };
+  });
 }

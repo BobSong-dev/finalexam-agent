@@ -72,7 +72,7 @@ export const POST = withRoute(
   async (request) => {
     try {
       const result = await refreshLearningProfile({
-        model: undefined,
+        model: request.headers.get("x-openai-model") ?? undefined,
         requestKey: request.headers.get("x-openai-api-key"),
         requestBaseUrl: request.headers.get("x-openai-base-url"),
       });

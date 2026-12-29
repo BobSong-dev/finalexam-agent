@@ -1,6 +1,9 @@
 import "server-only";
 
+import { standalonePrompt } from "../practice-quality";
 import { clone } from "./core";
+import { hiddenKnowledgeKeys } from "./review";
+import { normalizeKnowledgeKey } from "../knowledge";
 import type { CourseSynthesis, DocumentAnalysis } from "../ai-types";
 import type { Question } from "../types";
 import type {
@@ -11,33 +14,67 @@ import type {
   WorkspaceState,
 } from "../workspace-types";
 
-/**
- * Batch 12（P2）：公开投影层（服务端 → 浏览器的脱敏边界）。
- * 逐字搬家（自 workspace-store），无行为修改——纯函数，无 IO、
- * 无 mutation、无 module 状态。
- *
- * 依赖方向：projection → core(clone) / types；禁止依赖其他任何模块。
- */
-
+/** 浏览器工作区只允许显式列出的字段。资料详情与历史作答由独立接口加载。 */
 export function toPublicMaterial(material: StoredMaterial): PublicMaterial {
   const {
-    objectKey: _objectKey,
-    sha256: _sha256,
-    uploadedAt: _uploadedAt,
-    updatedAt: _updatedAt,
-    analysisLease: _analysisLease,
-    ...publicMaterial
+    id,
+    courseId,
+    name,
+    kind,
+    pages,
+    status,
+    source,
+    shared,
+    createdAt,
+    mimeType,
+    byteSize,
+    error,
   } = material;
-  return publicMaterial;
+  return {
+    id,
+    courseId,
+    name,
+    kind,
+    pages,
+    status,
+    source,
+    shared,
+    createdAt,
+    mimeType,
+    byteSize,
+    error,
+  };
 }
 
 export function toPublicQuestion(question: Question): PublicQuestion {
-  const { answer: _answer, explanation: _explanation, ...publicQuestion } = question;
-  return publicQuestion;
+  const {
+    id,
+    courseId,
+    type,
+    prompt,
+    choices,
+    source,
+    knowledge,
+    knowledgeKey,
+    difficulty,
+    pitfalls,
+  } = question;
+  return {
+    id,
+    courseId,
+    type,
+    prompt,
+    choices,
+    source,
+    knowledge,
+    knowledgeKey,
+    difficulty,
+    pitfalls,
+  };
 }
 
 function redactDocumentAnalysis(analysis: DocumentAnalysis): DocumentAnalysis {
-  return { ...analysis, generatedQuestions: [] };
+  return { ...analysis, keyPoints: [], generatedQuestions: [] };
 }
 
 function redactCourseSynthesis(synthesis: CourseSynthesis): CourseSynthesis {
@@ -45,29 +82,66 @@ function redactCourseSynthesis(synthesis: CourseSynthesis): CourseSynthesis {
 }
 
 export function toPublicWorkspace(workspace: WorkspaceState): PublicWorkspaceState {
-  const cloned = clone(workspace);
   const {
+    version,
+    updatedAt,
+    revision,
+    profile,
+    courses,
+    availability,
     materials,
     questions,
+    insights,
+    tasks,
+    missedTasks,
+    sharedMaterials,
+    ledger,
     documentAnalyses,
     courseSyntheses,
-    sharedMaterialRecords: _sharedMaterialRecords,
-    sharedReports: _sharedReports,
-    unlockGrants: _unlockGrants,
-    auditLog: _auditLog,
-    otpChallenges: _otpChallenges,
-    planGenerationLease: _planGenerationLease,
-    hiddenInsights,
-    answerOverrides: _answerOverrides,
-    ...publicFields
-  } = cloned;
-  // 被用户忽略的考点不再下发：界面、练习与排期都以“已忽略”为准。
-  const hidden = new Set(hiddenInsights ?? []);
-  return {
-    ...publicFields,
-    insights: publicFields.insights.filter((insight) => !hidden.has(insight.id)),
+    knowledgeMastery,
+    assessmentAttempts,
+    processingJobs,
+    processingErrors,
+    planSource,
+  } = workspace;
+  const hidden = new Set(workspace.hiddenInsights);
+  const hiddenKeys = new Map(courses.map((c) => [c.id, hiddenKnowledgeKeys(workspace, c.id)]));
+  const visible = (courseId: string, key: string) => !hiddenKeys.get(courseId)?.has(key);
+  return clone({
+    version,
+    updatedAt,
+    revision,
+    profile,
+    courses,
+    availability,
+    tasks,
+    missedTasks,
+    sharedMaterials,
+    ledger,
+    knowledgeMastery: Object.fromEntries(
+      Object.entries(knowledgeMastery).map(([id, bucket]) => [
+        id,
+        Object.fromEntries(Object.entries(bucket).filter(([key]) => visible(id, key))),
+      ]),
+    ),
+    assessmentAttempts: assessmentAttempts.map(({ answers: _answers, items, ...attempt }) => ({
+      ...attempt,
+      items: items
+        .filter((i) => visible(attempt.courseId, i.knowledgeKey))
+        .map(({ answer, ...i }) => ({ ...i, answered: Boolean(answer?.trim()) })),
+    })),
+    processingJobs,
+    processingErrors,
+    planSource,
+    insights: insights.filter((i) => !hidden.has(i.id)),
     materials: materials.map(toPublicMaterial),
-    questions: questions.map(toPublicQuestion),
+    questions: questions
+      .filter(
+        (q) =>
+          standalonePrompt(q.prompt) &&
+          visible(q.courseId, q.knowledgeKey || normalizeKnowledgeKey(q.knowledge)),
+      )
+      .map(toPublicQuestion),
     documentAnalyses: Object.fromEntries(
       Object.entries(documentAnalyses).map(([id, analysis]) => [
         id,
@@ -80,5 +154,5 @@ export function toPublicWorkspace(workspace: WorkspaceState): PublicWorkspaceSta
         redactCourseSynthesis(synthesis),
       ]),
     ),
-  };
+  });
 }

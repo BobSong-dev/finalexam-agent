@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { UPLOAD_ORPHAN_GRACE_MS, getWorkspace, sweepOrphanUploads } from "../lib/workspace-store";
+import { emptyWorkspace, retryWindowsRename } from "../lib/store/core";
 import { WORKSPACE_SCHEMA_VERSION } from "../lib/workspace-types";
 
 /**
@@ -20,6 +21,33 @@ const temporaryDataDirectory = path.join(
 const previousDataDirectory = process.env.FINALE_DATA_DIR;
 process.env.FINALE_DATA_DIR = temporaryDataDirectory;
 
+test("Windows 原子替换仅重试临时占用，持续失败有界且保留原始错误", async () => {
+  let calls = 0;
+  const busy = Object.assign(new Error("busy"), { code: "EPERM" });
+  await retryWindowsRename(async () => {
+    if (++calls < 3) throw busy;
+  });
+  assert.equal(calls, 3);
+  calls = 0;
+  await assert.rejects(
+    retryWindowsRename(async () => {
+      calls++;
+      throw busy;
+    }),
+    (error) => error === busy,
+  );
+  assert.equal(calls, 6);
+  calls = 0;
+  await assert.rejects(
+    retryWindowsRename(async () => {
+      calls++;
+      throw new Error("other");
+    }),
+    /other/,
+  );
+  assert.equal(calls, 1);
+});
+
 test.after(async () => {
   if (previousDataDirectory === undefined) delete process.env.FINALE_DATA_DIR;
   else process.env.FINALE_DATA_DIR = previousDataDirectory;
@@ -32,6 +60,10 @@ test("并发首读共享同一次 reconciliation：全部解析为一致状态�
   // 会产生被吞掉的 ENOENT 与不一致风险——这里锁住可观察结果。
   const uploadsDir = path.join(temporaryDataDirectory, "uploads");
   await mkdir(uploadsDir, { recursive: true });
+  await writeFile(
+    path.join(temporaryDataDirectory, "workspace.json"),
+    JSON.stringify(emptyWorkspace()),
+  );
   const orphanName = `${randomUUID()}.pdf`;
   await writeFile(path.join(uploadsDir, orphanName), "%PDF-1.4 orphan");
   // 未过宽限期的文件不会被误删：写入一个“新”孤儿（mtime=now），reconcile 应保留它。

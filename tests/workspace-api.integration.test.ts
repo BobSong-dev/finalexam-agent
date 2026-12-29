@@ -354,6 +354,7 @@ test("persistent API routes complete the upload-to-practice workflow against an 
     const synthesisPayload = await responseJson<{
       analysis: { highFrequencyPoints: Array<{ title: string }> };
       workspace: {
+        profile: { aiUsage: { requests: number; inputTokens: number; outputTokens: number } };
         questions: Array<{ id: string; answer: string }>;
         insights: Array<{ title: string }>;
         tasks: Array<{ id: string }>;
@@ -369,6 +370,11 @@ test("persistent API routes complete the upload-to-practice workflow against an 
       "course synthesis should leave a persisted study plan",
     );
     assertNoPrivateStorageFields(synthesisPayload);
+    assert.deepEqual(synthesisPayload.workspace.profile.aiUsage, {
+      requests: 2,
+      inputTokens: 2,
+      outputTokens: 2,
+    });
 
     const knownAnswers = [
       ...documentAnalysis.generatedQuestions,

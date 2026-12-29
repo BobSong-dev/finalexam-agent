@@ -26,7 +26,28 @@ export const POST = withRoute(
         return NextResponse.json({ error: "导入文件过大（上限 64 MB）。" }, { status: 413 });
       }
     }
-    const body: unknown = await request.json().catch(() => undefined);
+    const reader = request.body?.getReader();
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let size = 0;
+    let body: unknown;
+    try {
+      let json = "";
+      while (reader) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        size += chunk.value.byteLength;
+        if (size > MAX_IMPORT_BYTES) {
+          await reader.cancel();
+          return NextResponse.json({ error: "导入文件过大（上限 64 MB）。" }, { status: 413 });
+        }
+        json += decoder.decode(chunk.value, { stream: true });
+      }
+      body = JSON.parse(json + decoder.decode());
+    } catch {
+      body = undefined;
+    } finally {
+      reader?.releaseLock();
+    }
     if (body === undefined) {
       return NextResponse.json({ error: "导入内容不是有效的 JSON。" }, { status: 400 });
     }

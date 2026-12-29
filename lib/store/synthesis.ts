@@ -3,7 +3,8 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { WorkspaceStoreError, clone, mutateWorkspace } from "./core";
 import { applyAiUsage } from "./usage";
-import { knowledgeMasteryFor, refreshCourseMastery, refreshInsightMastery } from "./review";
+import { knowledgeMasteryFor, synthesisMetrics } from "../learning/insights";
+import { refreshCourseMastery, refreshInsightMastery } from "./review";
 import { rebuildTasksInState } from "./scheduling";
 import { purgeSynthesisScopedUserOverrides, refreshCourseWeights } from "./content-lifecycle";
 import { normalizeKnowledgeKey } from "../knowledge";
@@ -69,12 +70,6 @@ export async function saveCourseSynthesis(
     // 重新综合按位置型 id 重建综合考点/题目空间（本路径不经过 invalidateCourseSynthesis）：
     // 旧综合内容上的忽略与答案修正必须随旧内容一并清除，不得绑定同下标的新内容。
     purgeSynthesisScopedUserOverrides(state, courseId);
-    const analyzedCount = Math.max(
-      1,
-      state.materials.filter(
-        (item) => item.courseId === courseId && Boolean(state.documentAnalyses[item.id]),
-      ).length,
-    );
     const pointTitles = new Map(
       synthesis.highFrequencyPoints.map((point) => [point.id, point.title]),
     );
@@ -83,14 +78,7 @@ export async function saveCourseSynthesis(
         id: `synthesis-${courseId}-point-${index}`,
         courseId,
         title: point.title,
-        frequency: Math.max(
-          1,
-          Math.min(analyzedCount, point.frequency, point.sources.length || analyzedCount),
-        ),
-        importance: Math.max(
-          1,
-          Math.min(5, Math.round(point.frequency >= analyzedCount ? 5 : point.frequency + 1)),
-        ),
+        ...synthesisMetrics(state, courseId, point),
         // AI 的 priority 只影响排序，不写入掌握度；掌握度来自练习记录。
         mastery: knowledgeMasteryFor(state, courseId, point.title),
         trend: point.trend === "已掌握" ? "需巩固" : point.trend,

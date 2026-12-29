@@ -1,7 +1,13 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
-import { clone, getWorkspace, mutateWorkspace, mutateWorkspaceConditionally, now } from "./core";
+import {
+  clone,
+  readWorkspaceInternal,
+  mutateWorkspace,
+  mutateWorkspaceConditionally,
+  now,
+} from "./core";
 import { configuredUploadQuota } from "./materials";
 import type { ProcessingFailure, ProcessingJob } from "../ai-types";
 
@@ -31,7 +37,7 @@ export async function upsertProcessingJob(
       existing.stage = input.stage;
       existing.updatedAt = nowIso;
       existing.bootId = input.bootId;
-      return clone(state);
+      return;
     }
     state.processingJobs.unshift({
       id: input.id,
@@ -43,7 +49,7 @@ export async function upsertProcessingJob(
       ...(input.bootId ? { bootId: input.bootId } : {}),
     });
     if (state.processingJobs.length > 20) state.processingJobs.length = 20;
-    return clone(state);
+    return;
   });
 }
 
@@ -182,7 +188,7 @@ export async function getStorageUsage(): Promise<{
   materialCount: number;
   sharedCount: number;
 }> {
-  const state = await getWorkspace();
+  const state = await readWorkspaceInternal();
   const usedBytes =
     state.materials.reduce((total, material) => total + (material.byteSize ?? 0), 0) +
     state.sharedMaterialRecords.reduce((total, record) => total + (record.byteSize ?? 0), 0);
@@ -204,7 +210,7 @@ export async function getProcessingSnapshot(): Promise<{
   active: boolean;
   signal: string;
 }> {
-  const state = await getWorkspace();
+  const state = await readWorkspaceInternal();
   const jobs = state.processingJobs ?? [];
   const errors = (state.processingErrors ?? []).slice(0, 5);
   const active =
@@ -224,5 +230,5 @@ export async function getProcessingSnapshot(): Promise<{
     )
     .digest("hex")
     .slice(0, 32);
-  return { jobs, errors, active, signal };
+  return clone({ jobs, errors, active, signal });
 }

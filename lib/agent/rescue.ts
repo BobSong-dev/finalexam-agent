@@ -1,4 +1,5 @@
 import "server-only";
+import { recordResponseUsage } from "../ai-usage";
 
 import OpenAI from "openai";
 import {
@@ -7,8 +8,6 @@ import {
   resolveAiRequestConfig,
   resolveModel,
 } from "../ai-analysis";
-import { applyAiUsage } from "../store/usage";
-import { mutateWorkspace } from "../store/core";
 import type { RescueContext, RescuePlanProposal, RescueProposalChange } from "../store/plan";
 import type { AiTokenUsage } from "../ai-types";
 
@@ -199,21 +198,9 @@ export async function generateRescueProposal(
     },
     max_output_tokens: 2_500,
   });
+  const usage = await recordResponseUsage(response);
   if (!response.output_text) throw new AiAnalysisError("模型未返回抢救方案，请稍后重试。", 502);
   const proposal = validateRescueProposal(safeJsonParse(response.output_text), context);
-  const usage: AiTokenUsage = {
-    inputTokens:
-      Number((response as { usage?: { input_tokens?: number } }).usage?.input_tokens) || 0,
-    outputTokens:
-      Number((response as { usage?: { output_tokens?: number } }).usage?.output_tokens) || 0,
-    requests: 1,
-  };
-  if (usage.inputTokens || usage.outputTokens) {
-    await mutateWorkspace((state) => {
-      applyAiUsage(state, usage);
-      return state;
-    });
-  }
   return { proposal, usage };
 }
 

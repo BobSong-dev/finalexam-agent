@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { recordUsage } from "@/lib/ai-usage";
 import {
   pinCustomUpstream,
   resolveAiRequestConfig,
@@ -90,19 +91,20 @@ export async function POST(request: NextRequest, context: DynamicRouteContext) {
           background: true,
           model,
           workspace: toPublicWorkspace(await getWorkspace()),
-          notice: "课程综合已在后台开始，完成后高频考点会自动更新。",
+          notice: "课程综合已在后台开始，完成后考点会自动更新。",
         },
         { status: 202, headers: { "Cache-Control": "no-store" } },
       );
     }
     releaseCapacity = aiPool().tryAcquire();
-    const { synthesis, usage } = await synthesizeCourse({
+    const { synthesis } = await synthesizeCourse({
+      onUsage: recordUsage,
       course: coursePayload,
       analyses,
       model,
       ...aiConfig,
     });
-    const nextWorkspace = await saveCourseSynthesis(id, synthesis, sourceSnapshot, usage);
+    const nextWorkspace = await saveCourseSynthesis(id, synthesis, sourceSnapshot);
     return NextResponse.json(
       {
         provider: "openai",

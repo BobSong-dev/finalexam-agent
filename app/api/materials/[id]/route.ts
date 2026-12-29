@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { readWorkspaceInternal } from "@/lib/store/core";
 import { withRoute } from "@/lib/route-kit";
 import {
   deleteStoredMaterial,
@@ -17,11 +18,20 @@ export const GET = withRoute<RouteContext<"/api/materials/[id]">>(
   async (_request, context) => {
     const { id } = await context.params;
     return NextResponse.json(
-      { material: toPublicMaterial(await getStoredMaterial(id)) },
+      {
+        material: toPublicMaterial(await getStoredMaterial(id)),
+        ...(_request.nextUrl.searchParams.get("detail") === "1"
+          ? { analysis: publicAnalysis((await readWorkspaceInternal()).documentAnalyses[id]) }
+          : {}),
+      },
       { headers: { "Cache-Control": "no-store" } },
     );
   },
 );
+
+function publicAnalysis(value: import("@/lib/ai-types").DocumentAnalysis | undefined) {
+  return value ? { ...value, generatedQuestions: [] } : undefined;
+}
 
 export const DELETE = withRoute<RouteContext<"/api/materials/[id]">>(
   {

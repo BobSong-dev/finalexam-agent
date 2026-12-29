@@ -313,7 +313,14 @@ test("self-hosted workspace persists the full material-to-practice flow", async 
   // the same positional id, but must not inherit a completion for old work.
   workspace = (await recordPractice(course.id, practiceAnswers, 4)).workspace;
   workspace = (await recordPractice(course.id, practiceAnswers, 4)).workspace;
-  const replannedTask = workspace.tasks.find((task) => task.id === nextTask.id);
+  const replannedTask = workspace.tasks.find(
+    (task) =>
+      task.courseId === course.id &&
+      task.id !== nextTask.id &&
+      task.title.includes("快速回顾「二重积分的区域变换」"),
+  );
+  assert.equal(workspace.tasks.find((task) => task.id === nextTask.id)?.title, nextTask.title);
+  assert.equal(new Set(workspace.tasks.map((t) => t.id)).size, workspace.tasks.length);
   // Three perfect rounds lift the knowledge point to ≥80, which schedules the
   // light confirmation action instead of the first-pass study action that was
   // completed above.
@@ -334,7 +341,7 @@ test("self-hosted workspace persists the full material-to-practice flow", async 
     finalWorkspace.courseSyntheses[course.id]?.highFrequencyPoints[0]?.title,
     "二重积分的区域变换",
   );
-  assert.equal(finalWorkspace.tasks.find((task) => task.id === nextTask.id)?.status, "待完成");
+  assert.equal(finalWorkspace.tasks.find((task) => task.id === nextTask.id)?.status, "已完成");
 });
 
 test("a stuck analysis reservation becomes retryable after the staleness window", async () => {

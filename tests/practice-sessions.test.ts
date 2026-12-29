@@ -7,6 +7,7 @@ import test from "node:test";
 import { NextRequest } from "next/server";
 import type { DocumentAnalysis } from "../lib/ai-types";
 import { knowledgeKeysRelated, normalizeKnowledgeKey } from "../lib/knowledge";
+import { normalizeWorkspaceState } from "../lib/store/core";
 import { WORKSPACE_SCHEMA_VERSION } from "../lib/workspace-types";
 import {
   WorkspaceStoreError,
@@ -15,6 +16,12 @@ import {
   createCourse,
   createPracticeSession,
   getWorkspace,
+  createCourseSynthesisSourceSnapshot,
+  saveCourseSynthesis,
+  deleteStoredMaterial,
+  setInsightHidden,
+  saveReusedAnalysis,
+  toPublicWorkspace,
   gradeAnswer,
   recordPractice,
   saveDocumentAnalysis,
@@ -188,6 +195,20 @@ test("grading tolerates punctuation, alternatives and self-graded short answers"
   );
   assert.equal(answerMatches(fillIn, "1"), false);
 
+  for (const [answer, actual, expected] of [
+    ["y=5x−1|y=5(x−1)+4", "y = 5x-1", true],
+    ["1.5", "15", false],
+    ["12", "-12", false],
+    ["12", "112", false],
+    ["(x+1)*2", "x+1*2", false],
+    ["x²", "x2", false],
+    ["x²", "x^2", true],
+    ["x<2", "x>2", false],
+    ["1,2", "12", false],
+    ["|x|", "x", false],
+    ["自然常数", "不是自然常数", false],
+  ] as const)
+    assert.equal(answerMatches({ ...fillIn, answer }, actual), expected, actual);
   const numeric = { ...fillIn, answer: "1,000" };
   assert.equal(answerMatches(numeric, "1000"), true);
 
@@ -215,6 +236,10 @@ test("grading tolerates punctuation, alternatives and self-graded short answers"
 
 test("a knowledge-scoped practice session only grades and records its own questions", async () => {
   const { course } = await seedCourse("PRAC-SCOPE-1");
+  await assert.rejects(
+    () => createPracticeSession({ courseId: course.id, knowledge: "随机变量分布" }),
+    /暂无匹配题目/,
+  );
   const { session, questions: served } = await createPracticeSession({
     courseId: course.id,
     knowledge: "极限的计算",
@@ -237,6 +262,9 @@ test("a knowledge-scoped practice session only grades and records its own questi
 
   const attempt = result.workspace.assessmentAttempts[0]!;
   assert.equal(attempt.sessionId, session.id);
+  assert.deepEqual(attempt.masteryChanges, [
+    { key: "极限的计算", before: null, after: 60, score: 100 },
+  ]);
   assert.equal(attempt.items.length, 2);
   assert.ok(attempt.items.every((item) => item.grade === "correct"));
 
@@ -529,4 +557,112 @@ test("practice/assessments routes reject cross-site origins with 403 ORIGIN_REJE
   );
   assert.equal(submitResponse.status, 403);
   assert.equal(((await submitResponse.json()) as { code?: string }).code, "ORIGIN_REJECTED");
+});
+
+test("综合后新增、复用和删除资料都恢复原考点与学习记录", async () => {
+  const { course, material, questions: all } = await seedCourse("RESTORE");
+  const courseId = course.id;
+  const id = "material-" + material.id + "-point-0";
+  const hidden = "material-" + material.id + "-point-1";
+  await recordPractice({ courseId, questionIds: [all[0].id], answers: { [all[0].id]: "B" } });
+  await setInsightHidden(hidden, true);
+  const before = await getWorkspace();
+  const mastery = before.insights.find((i) => i.id === id)!.mastery;
+  assert.ok(mastery > 0);
+  const synthesize = async (multiple: boolean) =>
+    saveCourseSynthesis(
+      courseId,
+      {
+        summary: "课程综合",
+        highFrequencyPoints: [92, 65].map((priority, index) => ({
+          id: String(index),
+          title: KEY_POINTS[index].title,
+          frequency: 2,
+          priority,
+          trend: "高频",
+          sources: [
+            material.name + " · 第1页",
+            (multiple && index === 1 ? "extra.pdf" : material.name) + " · 第2页",
+          ],
+          summary: "综合考点",
+        })),
+        recommendedStudyActions: [],
+        generatedQuestions: [],
+        warnings: [],
+      },
+      createCourseSynthesisSourceSnapshot(await getWorkspace(), courseId),
+    );
+  const { material: next } = await storeUploadedMaterial(
+    courseId,
+    new File(["%PDF-mock\nextra"], "extra.pdf", { type: "application/pdf" }),
+  );
+  const extra = analysisWith([], [{ id: "kp-extra", title: "定积分" }]);
+  for (const mode of ["新增", "复用", "删除"]) {
+    const combined = await synthesize(mode !== "新增");
+    const cards = combined.insights.filter((i) => i.courseId === courseId);
+    assert.deepEqual(
+      cards.map((i) => i.importance),
+      [5, 3],
+    );
+    assert.equal(cards[0].frequency, 1);
+    assert.notEqual(cards[0].trend, "高频");
+    assert.equal(cards[1].frequency, mode === "新增" ? 1 : 2);
+    assert.equal(cards[1].trend, mode === "新增" ? "需巩固" : "高频");
+    if (mode === "删除") await deleteStoredMaterial(next.id);
+    else {
+      const { runId } = await beginMaterialAnalysis(next.id);
+      if (mode === "复用")
+        assert.ok(await saveReusedAnalysis(next.id, runId, extra, material.name));
+      else await saveDocumentAnalysis(next.id, extra, runId);
+    }
+    const state = await getWorkspace();
+    assert.equal(state.courseSyntheses[courseId], undefined);
+    const restored = state.insights.filter((i) => i.courseId === courseId);
+    assert.equal(restored.length, mode === "删除" ? 2 : 3);
+    assert.equal(restored.find((i) => i.id === id)?.mastery, mastery);
+    assert.ok(restored.some((i) => i.id === hidden));
+    assert.ok(!toPublicWorkspace(state).insights.some((i) => i.id === hidden));
+    assert.equal(state.assessmentAttempts.filter((a) => a.courseId === courseId).length, 1);
+    // 旧版追加资料后丢失了第一份资料的卡片，重启、导入时按原始分析恢复。
+    state.insights = state.insights.filter((i) => i.id !== id && i.id !== hidden);
+    const repaired = normalizeWorkspaceState(state);
+    assert.equal(repaired.insights.find((i) => i.id === id)?.mastery, mastery);
+    assert.equal(repaired.insights.filter((i) => i.courseId === courseId).length, restored.length);
+    assert.ok(!toPublicWorkspace(repaired).insights.some((i) => i.id === hidden));
+  }
+});
+
+test("新练习过滤旧题库中的承接题与跨题型同题，保留同答案的其他题", async () => {
+  const { course, material } = await seedCourse("STANDALONE");
+  const q = questions()[1];
+  const generated = [
+    { ...q, prompt: "承上题，若要使 g(x) 在 x=2 处连续，应如何修改定义？" },
+    {
+      ...q,
+      prompt: "已知 f(x)=x²+3x，曲线 y=f(x) 在 x=1 处的切线斜率为（ ）。",
+      type: "单选" as const,
+      choices: ["A. 5", "B. 7"],
+      answer: "A",
+    },
+    { ...q, prompt: "f(x)=x²+3x，则曲线在 x=1 处的切线斜率为______。", answer: "5" },
+    {
+      ...q,
+      prompt: "y=x²+3x 在 x=1 处的切线方程（斜截式）为：",
+      type: "单选" as const,
+      choices: ["A. y = 5x - 1", "B. y = x"],
+      answer: "A",
+    },
+    { ...q, prompt: "曲线 y=x²+3x 在 x=1 处切线的斜截式方程为____。", answer: "y=5x-1" },
+    { ...q, prompt: "求常函数 f(x)=5 在 x=1 处的极限。", answer: "5" },
+  ];
+  const { runId } = await beginMaterialAnalysis(material.id);
+  const state = await saveDocumentAnalysis(material.id, analysisWith(generated, KEY_POINTS), runId);
+  assert.equal(
+    toPublicWorkspace(state).questions.filter((q) => q.courseId === course.id).length,
+    5,
+  );
+  const { questions: picked } = await createPracticeSession({ courseId: course.id, size: 10 });
+  assert.equal(picked.length, 3);
+  for (const word of ["斜率", "斜截式", "常函数"])
+    assert.equal(picked.filter((q) => q.prompt.includes(word)).length, 1);
 });

@@ -1,5 +1,6 @@
 import "server-only";
 
+import { createMasteryReader, type MasteryExplanation } from "./mastery";
 import { computeStudyRisks } from "../agent/risk";
 import type { RiskSeverity, RiskType } from "../agent/risk";
 import { knowledgeKeysRelated, normalizeKnowledgeKey } from "../knowledge";
@@ -45,7 +46,19 @@ export interface TutorInsightBlock {
   frequency: number;
   importance: number;
   /** 考点卡片上的投影掌握度（真源在 knowledgeMastery）。 */
-  mastery: number;
+  mastery: number | null;
+  practice: Pick<
+    MasteryExplanation,
+    | "status"
+    | "attempts"
+    | "correctRate"
+    | "lastPracticedAt"
+    | "dueAt"
+    | "recentGrade"
+    | "next"
+    | "rounds"
+    | "dueCount"
+  >;
   trend: string;
   summary: string;
   /** 资料分析识别的常见失分点（有界快照，可能缺省）。 */
@@ -169,6 +182,18 @@ export function buildTutorContext(
   const related = (knowledgeKey: string) =>
     Boolean(insightKey) && knowledgeKeysRelated(knowledgeKey, insightKey);
 
+  const {
+    mastery,
+    status,
+    attempts,
+    correctRate,
+    lastPracticedAt,
+    dueAt,
+    recentGrade,
+    next,
+    rounds,
+    dueCount,
+  } = createMasteryReader(state, today)(course.id, insight.title);
   const insightBlock: TutorInsightBlock = {
     id: insight.id,
     courseId: insight.courseId,
@@ -176,8 +201,19 @@ export function buildTutorContext(
     title: insight.title,
     frequency: insight.frequency,
     importance: insight.importance,
-    mastery: insight.mastery,
-    trend: insight.trend,
+    mastery,
+    practice: {
+      status,
+      attempts,
+      correctRate,
+      lastPracticedAt,
+      dueAt,
+      recentGrade,
+      next,
+      rounds,
+      dueCount,
+    },
+    trend: insight.trend === "已掌握" ? status : insight.trend,
     summary: insight.summary.trim().slice(0, SUMMARY_MAX),
     examDate: course.examDate,
     daysToExam: daysBetween(today, course.examDate),
@@ -299,7 +335,7 @@ export function buildTutorContext(
     recentMistakes: mistakes,
     learningProfile: profile,
     riskSummary: risks,
-    budget: { bytes: 0, maxBytes: TUTOR_CONTEXT_MAX_BYTES },
+    budget: { bytes: TUTOR_CONTEXT_MAX_BYTES, maxBytes: TUTOR_CONTEXT_MAX_BYTES },
   };
 
   // 确定性预算阶梯（F5）。保留优先级：insight+direct evidence > mistakes/history

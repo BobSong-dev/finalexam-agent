@@ -1,12 +1,10 @@
 import "server-only";
 
 import { randomUUID } from "node:crypto";
-import { unlink } from "node:fs/promises";
-import path from "node:path";
 import {
   WorkspaceStoreError,
   clone,
-  getUploadsDirectory,
+  removeUnreferencedFiles,
   getWorkspace,
   isValidDateOnly,
   mutateWorkspace,
@@ -175,12 +173,6 @@ export async function deleteCourse(id: string): Promise<WorkspaceState> {
     rebuildTasksInState(state);
     return clone(state);
   });
-  await Promise.all(
-    owned.map((material) =>
-      unlink(path.join(getUploadsDirectory(), path.basename(material.objectKey))).catch(
-        () => undefined,
-      ),
-    ),
-  );
+  await removeUnreferencedFiles(owned.map((m) => m.objectKey));
   return workspace;
 }

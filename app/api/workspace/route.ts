@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { withRoute } from "@/lib/route-kit";
-import { getWorkspace, toPublicWorkspace, updateWorkspacePatch } from "@/lib/workspace-store";
+import { getCurrentWorkspace } from "@/lib/store/scheduling";
+import { toPublicWorkspace, updateWorkspacePatch } from "@/lib/workspace-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,7 +15,7 @@ export const GET = withRoute(
     limit: { scope: "workspace-read", max: 120 },
   },
   async (_request) => {
-    return NextResponse.json(toPublicWorkspace(await getWorkspace()), {
+    return NextResponse.json(toPublicWorkspace(await getCurrentWorkspace()), {
       headers: { "Cache-Control": "no-store" },
     });
   },
@@ -43,6 +44,9 @@ export const PATCH = withRoute(
       examGoal: typeof body.examGoal === "string" ? body.examGoal : undefined,
       timezone: typeof body.timezone === "string" ? body.timezone : undefined,
       studyDayStart: typeof body.studyDayStart === "string" ? body.studyDayStart : undefined,
+      learningNotifications: body.learningNotifications as Parameters<
+        typeof updateWorkspacePatch
+      >[0]["learningNotifications"],
       availability: body.availability,
     });
     return NextResponse.json(toPublicWorkspace(workspace), {

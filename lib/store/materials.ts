@@ -3,7 +3,7 @@ import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import { open, readFile, rename, stat, unlink } from "node:fs/promises";
 import path from "node:path";
-import { inferMimeType, isSupportedFile } from "../ai-analysis";
+import { inferMimeType, isSupportedFile, isImageMaterial } from "../material-file";
 import { uploadQuotaBytes } from "../config";
 import { normalizeKnowledgeKey } from "../knowledge";
 import {
@@ -11,14 +11,15 @@ import {
   clone,
   ensureDirectories,
   getUploadsDirectory,
-  getWorkspace,
+  removeUnreferencedFiles,
   isNodeError,
   mutateWorkspace,
   now,
   readWorkspaceInternal,
 } from "./core";
 import { appendAudit } from "./audit";
-import { knowledgeMasteryFor, refreshCourseMastery, refreshInsightMastery } from "./review";
+import { restoreMaterialInsights } from "../learning/insights";
+import { refreshCourseMastery, refreshInsightMastery } from "./review";
 import { rebuildTasksInState } from "./scheduling";
 import { applyAiUsage } from "./usage";
 import {
@@ -27,7 +28,7 @@ import {
   refreshCourseWeights,
 } from "./content-lifecycle";
 import type { AiTokenUsage, DocumentAnalysis } from "../ai-types";
-import type { Insight, MaterialKind, Question } from "../types";
+import type { MaterialKind, Question } from "../types";
 import type { StoredMaterial, WorkspaceState } from "../workspace-types";
 
 /**
@@ -55,7 +56,7 @@ const STALE_ANALYSIS_RESERVATION_MS = 30 * 60_000;
 
 async function assertUploadQuota(incomingBytes: number): Promise<void> {
   const limit = configuredUploadQuota();
-  const used = (await getWorkspace()).materials.reduce(
+  const used = (await readWorkspaceInternal()).materials.reduce(
     (total, material) => total + (material.byteSize ?? 0),
     0,
   );
@@ -93,66 +94,7 @@ export async function saveReusedAnalysis(
   sourceName: string,
 ): Promise<boolean> {
   try {
-    await mutateWorkspace((state) => {
-      const material = state.materials.find((item) => item.id === materialId);
-      if (!material) throw new WorkspaceStoreError("未找到资料。", 404);
-      assertMaterialAnalysisLease(material, runId);
-      state.documentAnalyses[materialId] = analysis;
-      material.status = analysis.confidence === "low" ? "需确认" : "已分析";
-      material.pages = analysis.pageCount ?? 0;
-      material.kind = analysis.materialKind === "未知" ? material.kind : analysis.materialKind;
-      material.source = `复用了《${sourceName}》的分析结果（文件内容相同，未调用 AI）`;
-      material.error = undefined;
-      material.updatedAt = now();
-      delete material.analysisLease;
-      appendAudit(state, "material.analysis_reused", materialId, { source: sourceName });
-      const keyPointTitles = new Map(analysis.keyPoints.map((point) => [point.id, point.title]));
-      state.insights = state.insights.filter(
-        (item) => !item.id.startsWith(`material-${materialId}-`),
-      );
-      state.questions = state.questions.filter(
-        (item) => !item.id.startsWith(`material-${materialId}-`),
-      );
-      state.insights.push(
-        ...analysis.keyPoints.map((point, index): Insight => ({
-          id: `material-${materialId}-point-${index}`,
-          courseId: material.courseId,
-          title: point.title,
-          frequency: 1,
-          importance: Math.max(1, Math.min(5, point.importance)),
-          mastery: knowledgeMasteryFor(state, material.courseId, point.title),
-          trend: point.importance >= 4 ? "高频" : "需巩固",
-          sources: [formatEvidence(point.evidence)],
-          summary: point.evidence.quote || "已从上传资料中识别，请结合来源位置复核。",
-        })),
-      );
-      state.questions.push(
-        ...analysis.generatedQuestions.map((question, index): Question => {
-          const knowledge =
-            (question.knowledgeId && keyPointTitles.get(question.knowledgeId)) ||
-            question.knowledge;
-          return {
-            id: `material-${materialId}-question-${index}`,
-            courseId: material.courseId,
-            type: question.type,
-            prompt: question.prompt,
-            choices: question.choices.length ? question.choices : undefined,
-            answer: question.answer,
-            explanation: question.explanation,
-            source: question.sourceLocation || material.name,
-            knowledge,
-            knowledgeKey: normalizeKnowledgeKey(knowledge),
-            difficulty: question.difficulty,
-            pitfalls: question.pitfalls,
-          };
-        }),
-      );
-      refreshInsightMastery(state, material.courseId);
-      refreshCourseWeights(state, material.courseId);
-      refreshCourseMastery(state, material.courseId);
-      rebuildTasksInState(state);
-      return clone(state);
-    });
+    await persistAnalysis(materialId, analysis, runId, undefined, sourceName);
     return true;
   } catch {
     // 租约已被新的分析请求接管：让调用方继续走真实分析。
@@ -245,13 +187,13 @@ export async function storeUploadedMaterial(
   // Reject an unknown course before buffering or writing an untrusted upload.
   // A single-process mutation queue keeps later state writes ordered; this
   // early read prevents bogus course IDs from being used for disk exhaustion.
-  if (!(await getWorkspace()).courses.some((course) => course.id === courseId)) {
+  if (!(await readWorkspaceInternal()).courses.some((course) => course.id === courseId)) {
     throw new WorkspaceStoreError("请先创建并选择一门课程。", 404);
   }
   const extension = extensionFromFilename(file.name);
   const id = randomUUID();
   const objectKey = `${id}.${extension}`;
-  const targetPath = path.join(getUploadsDirectory(), objectKey);
+  const targetPath = path.join(/* turbopackIgnore: true */ getUploadsDirectory(), objectKey);
   const incomingPath = `${targetPath}.incoming`;
   const hash = createHash("sha256");
   const signaturePrefix = Buffer.alloc(16);
@@ -320,7 +262,7 @@ export async function storeUploadedMaterial(
       courseId,
       name: path.basename(file.name).slice(0, 220),
       kind: materialKindFromFilename(file.name),
-      pages: 0,
+      pages: isImageMaterial(file) ? 1 : 0,
       status: "待分析",
       source: "已安全保存，等待 AI 分析",
       shared: false,
@@ -432,7 +374,7 @@ export async function beginMaterialAnalysis(
     const runId = randomUUID();
     const startedAt = now();
     material.status = "分析中";
-    material.source = "已发送给 AI 分析，请勿关闭页面。";
+    material.source = "正在后台分析，可以离开此页。";
     material.error = undefined;
     material.analysisLease = { runId, startedAt };
     material.updatedAt = startedAt;
@@ -471,24 +413,39 @@ export async function saveDocumentAnalysis(
   runId: string,
   usage?: AiTokenUsage,
 ): Promise<WorkspaceState> {
+  return persistAnalysis(id, analysis, runId, usage);
+}
+
+async function persistAnalysis(
+  id: string,
+  analysis: DocumentAnalysis,
+  runId: string,
+  usage?: AiTokenUsage,
+  sourceName?: string,
+): Promise<WorkspaceState> {
   return mutateWorkspace((state) => {
     const material = state.materials.find((item) => item.id === id);
     if (!material) throw new WorkspaceStoreError("未找到资料。", 404);
     assertMaterialAnalysisLease(material, runId);
+    if (isImageMaterial(material)) analysis = { ...analysis, pageCount: 1 };
     state.documentAnalyses[id] = analysis;
     material.status = analysis.confidence === "low" ? "需确认" : "已分析";
     material.pages = analysis.pageCount ?? 0;
     material.kind = analysis.materialKind === "未知" ? material.kind : analysis.materialKind;
-    material.source = analysis.keyPoints[0]?.evidence.location
-      ? `已识别 ${analysis.keyPoints.length} 个考点 · ${analysis.keyPoints[0].evidence.location}`
-      : `已完成 AI 分析 · ${analysis.keyPoints.length} 个考点`;
+    material.source = sourceName
+      ? `复用了《${sourceName}》的分析结果（文件内容相同，未调用 AI）`
+      : analysis.keyPoints[0]?.evidence.location
+        ? `已识别 ${analysis.keyPoints.length} 个考点 · ${analysis.keyPoints[0].evidence.location}`
+        : `已完成 AI 分析 · ${analysis.keyPoints.length} 个考点`;
     material.error = undefined;
     material.updatedAt = now();
     delete material.analysisLease;
-    appendAudit(state, "material.analyzed", id, {
-      keyPoints: analysis.keyPoints.length,
-      questions: analysis.generatedQuestions.length,
-    });
+    if (sourceName) appendAudit(state, "material.analysis_reused", id, { source: sourceName });
+    else
+      appendAudit(state, "material.analyzed", id, {
+        keyPoints: analysis.keyPoints.length,
+        questions: analysis.generatedQuestions.length,
+      });
 
     // A new or re-run document analysis makes any previous course-level
     // aggregate stale. Remove both its summary and derived cards/questions so
@@ -501,20 +458,7 @@ export async function saveDocumentAnalysis(
     // 否则会错误作用于同下标的新内容。
     purgeMaterialScopedUserOverrides(state, id);
     const keyPointTitles = new Map(analysis.keyPoints.map((point) => [point.id, point.title]));
-    state.insights.push(
-      ...analysis.keyPoints.map((point, index): Insight => ({
-        id: `material-${id}-point-${index}`,
-        courseId: material.courseId,
-        title: point.title,
-        frequency: 1,
-        importance: Math.max(1, Math.min(5, point.importance)),
-        // 掌握度是练习数据，不是 AI 输出；从 knowledgeMastery 派生。
-        mastery: knowledgeMasteryFor(state, material.courseId, point.title),
-        trend: point.importance >= 4 ? "高频" : "需巩固",
-        sources: [formatEvidence(point.evidence)],
-        summary: point.evidence.quote || "已从上传资料中识别，请结合来源位置复核。",
-      })),
-    );
+    restoreMaterialInsights(state, material.courseId);
     state.questions.push(
       ...analysis.generatedQuestions.map((question, index): Question => {
         const knowledge =
@@ -567,16 +511,11 @@ export async function deleteStoredMaterial(id: string): Promise<WorkspaceState> 
       (item) => item.id !== `analyze:${id}` && item.id !== `synthesize:${removed.courseId}`,
     );
     appendAudit(state, "material.deleted", id);
+    restoreMaterialInsights(state, removed.courseId);
     refreshCourseWeights(state, removed.courseId);
     rebuildTasksInState(state);
     return clone(state);
   });
-  await unlink(path.join(getUploadsDirectory(), path.basename(material.objectKey))).catch(
-    () => undefined,
-  );
+  await removeUnreferencedFiles([material.objectKey]);
   return workspace;
-}
-
-function formatEvidence(evidence: { label: string; location: string }): string {
-  return [evidence.label, evidence.location].filter(Boolean).join(" · ") || "上传资料";
 }

@@ -51,6 +51,7 @@ export const POST = withRoute(
     try {
       const { proposal } = await generateRescueProposal(
         {
+          model: request.headers.get("x-openai-model") ?? undefined,
           requestKey: request.headers.get("x-openai-api-key"),
           requestBaseUrl: request.headers.get("x-openai-base-url"),
         },
@@ -58,8 +59,14 @@ export const POST = withRoute(
       );
       // 确定性 diff（与 apply 同一变换函数，保证所见即所得）。
       const preview = transformTasksByRescueProposal(context, proposal);
+      if (preview.changedTaskIds.length !== proposal.changes.length)
+        return NextResponse.json(
+          { error: "计划没有足够的空闲时段，请调整可用时间后重试。" },
+          { status: 409 },
+        );
       return NextResponse.json(
         {
+          revision: state.revision ?? 0,
           proposal,
           preview: {
             changedTaskIds: preview.changedTaskIds,

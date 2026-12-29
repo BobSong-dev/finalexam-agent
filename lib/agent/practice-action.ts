@@ -1,4 +1,5 @@
 import "server-only";
+import { recordResponseUsage } from "../ai-usage";
 
 import OpenAI from "openai";
 import {
@@ -253,6 +254,7 @@ export async function generatePracticeActions(
       },
       max_output_tokens: 1_000,
     });
+    await recordResponseUsage(response);
     if (!response.output_text) return undefined;
     return validatePracticeActions(safeJsonParse(response.output_text), input);
   } catch {

@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, rm, readdir } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,6 +15,21 @@ const standaloneRuntimeDirectory = path.join(temporaryRuntimeRoot, "app");
 const providerRequests = [];
 
 async function prepareStandaloneRuntime() {
+  const files = await readdir(path.join(projectRoot, ".next", "standalone"));
+  for (const excluded of [
+    "data",
+    "uploads",
+    "tests",
+    "docs",
+    "evals",
+    "app",
+    "lib",
+    "scripts",
+    ".env",
+    ".env.local",
+  ]) {
+    assert.ok(!files.includes(excluded), `standalone must not package ${excluded}`);
+  }
   // Mirror the Docker image layout: standalone contents live at /app and the
   // separately emitted static assets live at /app/.next/static.
   await cp(path.join(projectRoot, ".next", "standalone"), standaloneRuntimeDirectory, {
@@ -477,6 +492,15 @@ try {
   assert.equal(practice.total, session.questions.length);
   assert.ok(practice.workspace.courses.find((item) => item.id === courseId).mastery > 0);
 
+  // The delta contract below requires two consecutive revisions. Wait for
+  // background feedback and usage writes to finish before taking the baseline.
+  assert.ok(practice.feedbackAttemptId);
+  const feedbackUrl = `${appUrl}/api/assessments/submit?attemptId=${encodeURIComponent(practice.feedbackAttemptId)}`;
+  const deadline = Date.now() + 10_000;
+  while ((await expectJson(await fetch(feedbackUrl), 200)).pending) {
+    assert.ok(Date.now() < deadline, "practice feedback did not settle");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
   const taskId = practice.workspace.tasks[0].id;
   const completed = await expectJson(
     await fetch(`${appUrl}/api/tasks/${taskId}`, {
@@ -488,6 +512,21 @@ try {
   );
   assert.equal(completed.tasks.find((item) => item.id === taskId).status, "已完成");
 
+  const patchTask = async (baseRevision, done) =>
+    expectJson(
+      await fetch(`${appUrl}/api/tasks/${taskId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ completed: done, baseRevision }),
+      }),
+      200,
+    );
+  const reopened = await patchTask(completed.revision, false);
+  assert.equal(reopened.task.status, "待完成");
+  assert.equal(reopened.revision, completed.revision + 1);
+  assert.ok(!("courses" in reopened));
+  const resynced = await patchTask(completed.revision, true);
+  assert.equal(resynced.tasks.find((t) => t.id === taskId).status, "已完成");
   // The plan regeneration endpoint must genuinely call the configured
   // provider and persist the result as an AI-generated plan.
   const aiPlan = await expectJson(
@@ -515,6 +554,27 @@ try {
   assert.ok(Array.isArray(exportedBody.materials) && exportedBody.materials.length > 0);
   assert.equal(typeof exportedBody.materials[0].objectKey, "string");
 
+  const latestAttempt = exportedBody.assessmentAttempts[0];
+  const history = await expectJson(
+    await fetch(`${appUrl}/api/assessments/${latestAttempt.id}`),
+    200,
+  );
+  assert.equal(history.items[0].answer, latestAttempt.items[0].answer);
+  assert.ok(!("answers" in practice.workspace.assessmentAttempts[0]));
+  assert.ok(!("answer" in practice.workspace.assessmentAttempts[0].items[0]));
+  // Round-trip a real export through the production proxy with >1 MiB of valid JSON.
+  const restore = await fetch(`${appUrl}/api/workspace/import`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: appUrl },
+    body: JSON.stringify(exportedBody) + " ".repeat(1024 * 1024),
+  });
+  assert.equal(restore.status, 200, await restore.text());
+  const detail = await expectJson(
+    await fetch(`${appUrl}/api/materials/${materialId}?detail=1`),
+    200,
+  );
+  assert.ok(detail.analysis.keyPoints.length);
+  assert.deepEqual(detail.analysis.generatedQuestions, []);
   // Production responses carry HSTS.
   const home = await fetch(`${appUrl}/`);
   assert.ok((home.headers.get("strict-transport-security") ?? "").includes("max-age="));
@@ -523,9 +583,12 @@ try {
   const publicWorkspace = await expectJson(await fetch(`${appUrl}/api/workspace`), 200);
   assert.equal(JSON.stringify(publicWorkspace).includes("objectKey"), false);
   assert.equal(JSON.stringify(publicWorkspace).includes("sha256"), false);
-  // Completion inheritance across a plan replacement is semantic (same
-  // course/date/time/focus only) and covered by the store-level tests; here
-  // every persisted status must simply remain one of the valid values.
+  assert.equal(publicWorkspace.tasks.find((task) => task.id === taskId)?.status, "已完成");
+  assert.deepEqual(publicWorkspace.profile.aiUsage, {
+    requests: 5,
+    inputTokens: 5,
+    outputTokens: 5,
+  });
   for (const task of publicWorkspace.tasks) {
     assert.ok(["待完成", "已完成", "已错过"].includes(task.status));
   }

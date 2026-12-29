@@ -123,6 +123,7 @@ export function buildAdaptivePlan({
           date: addDays(fromDate, index),
           minutes: 120,
         }));
+  const remainingByDate = new Map(usableDays.map((d) => [d.date, d.minutes]));
   const ranked = [...courses].sort(
     (left, right) => priorityValue(right, fromDate) - priorityValue(left, fromDate),
   );
@@ -144,7 +145,7 @@ export function buildAdaptivePlan({
   const cursorsByCourse = new Map<string, number>();
 
   usableDays.forEach((day) => {
-    let remaining = day.minutes;
+    let remaining = remainingByDate.get(day.date) ?? 0;
     let slotIndex = 0;
     let elapsedMinutes = 0;
     const activeCourses = ranked
@@ -161,8 +162,12 @@ export function buildAdaptivePlan({
     for (const course of activeCourses) {
       if (remaining < 30) break;
       const isMostUrgent = course.id === activeCourses[0]?.id;
-      const duration = Math.min(remaining, isMostUrgent ? 60 : 45);
-      const daysLeft = differenceInDays(day.date, course.examDate);
+      const date = dayStart + elapsedMinutes >= 1440 ? addDays(day.date, 1) : day.date;
+      if (course.examDate < date) continue;
+      const duration = Math.min(remaining, remainingByDate.get(date) ?? 0, isMostUrgent ? 60 : 45);
+      if (duration < 30) continue;
+      remainingByDate.set(date, remainingByDate.get(date)! - duration);
+      const daysLeft = differenceInDays(date, course.examDate);
       const phase = examPhaseLabel(daysLeft);
       const missed = missedQueues.get(course.id)?.shift();
       const isDue = missed?.kind === "due";
@@ -182,15 +187,16 @@ export function buildAdaptivePlan({
       tasks.push({
         id: `${day.date}-${course.id}-${slotIndex}`,
         courseId: course.id,
-        date: day.date,
+        date,
         start: startAt(elapsedMinutes, dayStart),
         duration,
         title: `${phase} · ${action} · ${course.name}`,
         type,
+        intent: taskIntent(type),
         status: "待完成",
         reason: `${daysLeft} 天后考试 · ${focus.reason}`,
         knowledge: missed ? missed.topic : focus.title,
-        ...(isDue ? { reviewKind: "due" as const } : {}),
+        ...(missed ? { reviewKind: isDue ? ("due" as const) : ("missed" as const) } : {}),
       });
       remaining -= duration;
       elapsedMinutes += duration;
@@ -212,9 +218,9 @@ export function materializeAiPlan(
   courses: Course[],
   availability: Availability[],
   dayStartMinutes = DEFAULT_DAY_START_MINUTES,
-  knownFocuses: ReadonlySet<string> = new Set(),
+  focusesByCourse: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): StudyTask[] {
-  const byCode = new Map(courses.map((course) => [course.code, course]));
+  const byCode = new Map(courses.map((course) => [planCourseCode(course, courses), course]));
   const capacityByDate = new Map(availability.map((day) => [day.date, day.minutes]));
   const dayState = new Map<string, { remaining: number; elapsed: number; slot: number }>();
   const tasks: StudyTask[] = [];
@@ -231,24 +237,35 @@ export function materializeAiPlan(
     }
     if (state.remaining < 15) continue;
     const rawMinutes = Math.round(entry.durationMinutes / 15) * 15;
-    const duration = Math.max(15, Math.min(rawMinutes, 120, state.remaining));
+    const date = dayStartMinutes + state.elapsed >= 1440 ? addDays(entry.date, 1) : entry.date;
+    if (course.examDate < date) continue;
+    const duration = Math.min(
+      Math.max(15, rawMinutes),
+      120,
+      state.remaining,
+      capacityByDate.get(date) ?? 0,
+    );
+    if (duration < 15) continue;
+    capacityByDate.set(date, capacityByDate.get(date)! - duration);
     const type = (taskKinds as string[]).includes(entry.type) ? entry.type : "复习";
+    const knownFocuses = focusesByCourse.get(entry.courseCode);
     const rawFocus = entry.focus.trim().slice(0, 120);
     const focus = !rawFocus
       ? course.name
-      : knownFocuses.size === 0 || knownFocuses.has(rawFocus)
+      : !knownFocuses?.size || knownFocuses.has(rawFocus)
         ? rawFocus
         : ([...knownFocuses].find((item) => rawFocus.includes(item) || item.includes(rawFocus)) ??
           rawFocus);
-    const phase = examPhaseLabel(differenceInDays(entry.date, course.examDate));
+    const phase = examPhaseLabel(differenceInDays(date, course.examDate));
     tasks.push({
       id: `${entry.date}-${course.id}-${state.slot}`,
       courseId: course.id,
-      date: entry.date,
+      date,
       start: startAt(state.elapsed, dayStartMinutes),
       duration,
       title: `${phase} · ${taskAction(type, focus, course.mastery)} · ${course.name}`,
       type,
+      intent: taskIntent(type),
       status: "待完成",
       reason: entry.reason.trim().slice(0, 200) || `依据「${focus}」`,
       knowledge: focus,
@@ -258,6 +275,20 @@ export function materializeAiPlan(
     state.slot += 1;
   }
   return tasks;
+}
+
+/** Keep existing model contracts for unique codes. Duplicate codes need an unambiguous identifier. */
+export function planCourseCode(course: Course, courses: Course[]) {
+  return courses.some((c) => c.id !== course.id && c.code === course.code)
+    ? course.id
+    : course.code;
+}
+
+function taskIntent(type: StudyTask["type"]): StudyTask["intent"] {
+  if (type === "模拟") return "mock";
+  if (type === "回顾") return "review";
+  if (type === "练习") return "practice";
+  return "learn";
 }
 
 export function insightImportance(insight: Insight): number {
@@ -313,7 +344,7 @@ function nextTopicForCourse(
   }
   return {
     title: FIRST_PASS_ACTIVITIES[cursor % FIRST_PASS_ACTIVITIES.length]!,
-    reason: `尚无考点证据（完成资料分析后任务会细化）· 掌握度 ${course.mastery}%`,
+    reason: "尚无考点证据，完成资料分析后可细化复习任务。",
   };
 }
 
@@ -324,10 +355,10 @@ function nextTopicForCourse(
  * inherits a stale completion), while the phase word reacts to exam proximity.
  */
 function taskAction(type: StudyTask["type"], focus: string, mastery: number): string {
+  if (mastery >= 80) return `快速回顾「${focus}」确认掌握状态`;
   if (type === "练习") return `针对「${focus}」完成 2–3 题练习`;
   if (type === "回顾") return `回顾「${focus}」并口述关键依据`;
   if (type === "模拟") return `限时自测「${focus}」`;
-  if (mastery >= 80) return `快速回顾「${focus}」确认掌握状态`;
   if (mastery >= 60) return `巩固「${focus}」并整理易错点`;
   return `学习并整理「${focus}」`;
 }

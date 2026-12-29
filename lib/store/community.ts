@@ -8,6 +8,7 @@ import {
   clone,
   ensureDirectories,
   getSharedDirectory,
+  removeUnreferencedFiles,
   getUploadsDirectory,
   getWorkspace,
   isNodeError,
@@ -140,14 +141,7 @@ async function archiveExpiredSharedMaterialsWithWorkspace(): Promise<{
       result: { state, objectKeys: expired.map((record) => record.objectKey) },
     };
   });
-  await Promise.all(
-    result.objectKeys.map((objectKey) => {
-      const safeKey = path.basename(objectKey);
-      return safeKey === objectKey
-        ? unlink(path.join(getSharedDirectory(), safeKey)).catch(() => undefined)
-        : Promise.resolve();
-    }),
-  );
+  await removeUnreferencedFiles(result.objectKeys, true);
   return { workspace: clone(result.state), objectKeys: result.objectKeys };
 }
 
@@ -226,7 +220,7 @@ export async function contributeSharedMaterial(input: {
   const objectKey = `${id}.${extension || "bin"}`;
   await ensureDirectories();
   const sourcePath = path.join(getUploadsDirectory(), path.basename(privateMaterial.objectKey));
-  const targetPath = path.join(getSharedDirectory(), objectKey);
+  const targetPath = path.join(/* turbopackIgnore: true */ getSharedDirectory(), objectKey);
   try {
     await copyFile(sourcePath, targetPath);
     const analysis = current.documentAnalyses[input.materialId];

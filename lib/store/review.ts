@@ -1,8 +1,9 @@
 import "server-only";
 
-import { insightImportance } from "../plan-engine";
-import { knowledgeKeysRelated, normalizeKnowledgeKey } from "../knowledge";
-import { addDaysToDateOnly, clamp, workspaceToday } from "./core";
+import { insightTrend, knowledgeMasteryFor } from "../learning/insights";
+import { normalizeKnowledgeKey } from "../knowledge";
+import { averageMastery } from "../learning/mastery";
+import { addDaysToDateOnly, clamp, workspaceToday, dateOnlyInTimeZone } from "./core";
 import type { RecentMissedTopic } from "../types";
 import type { WorkspaceState } from "../workspace-types";
 
@@ -22,10 +23,17 @@ import type { WorkspaceState } from "../workspace-types";
  * 本层禁止依赖任何 domain 模块与 workspace-store。
  */
 
-/**
- * 今天（或更早）到期该复习的知识点。错过的到期日不会被静默跳过：
- * 只要 due <= today 就会出现，直到练习重新排期。
- */
+/** 忽略范围仅限当前课程，避免影响其他课程的同名考点。 */
+export function hiddenKnowledgeKeys(state: WorkspaceState, courseId: string) {
+  const hidden = new Set(state.hiddenInsights);
+  return new Set(
+    state.insights
+      .filter((i) => i.courseId === courseId && hidden.has(i.id))
+      .map((i) => normalizeKnowledgeKey(i.title)),
+  );
+}
+
+/** 包括错过到期日且尚未重新排期的考点。 */
 export function dueReviewTopics(
   state: WorkspaceState,
   today = workspaceToday(state),
@@ -33,28 +41,14 @@ export function dueReviewTopics(
   const topics: RecentMissedTopic[] = [];
   for (const [courseId, bucket] of Object.entries(state.knowledgeMastery ?? {})) {
     if (!state.courses.some((course) => course.id === courseId)) continue;
+    const hidden = hiddenKnowledgeKeys(state, courseId);
     for (const record of Object.values(bucket)) {
-      if (!record.due || record.due > today || record.attempts === 0) continue;
+      if (hidden.has(record.key)) continue;
+      if (!record.due || record.due > today || (!record.attempts && !record.rescheduled)) continue;
       topics.push({ courseId, topic: record.title, missedOn: record.due, kind: "due" });
     }
   }
   return topics.sort((left, right) => left.missedOn.localeCompare(right.missedOn)).slice(0, 12);
-}
-
-/** 读取某个知识点标题对应的练习掌握度；没有记录时为 0。 */
-export function knowledgeMasteryFor(
-  state: WorkspaceState,
-  courseId: string,
-  title: string,
-): number {
-  const bucket = state.knowledgeMastery[courseId];
-  if (!bucket) return 0;
-  const key = normalizeKnowledgeKey(title);
-  const exact = bucket[key];
-  if (exact) return exact.mastery;
-  const related = Object.values(bucket).filter((record) => knowledgeKeysRelated(record.key, key));
-  if (!related.length) return 0;
-  return Math.round(related.reduce((sum, record) => sum + record.mastery, 0) / related.length);
 }
 
 /** 把 knowledgeMastery 投影回考点卡片（卡片是展示层，掌握度的真源在 knowledgeMastery）。 */
@@ -62,12 +56,7 @@ export function refreshInsightMastery(state: WorkspaceState, courseId: string): 
   for (const insight of state.insights) {
     if (insight.courseId !== courseId) continue;
     insight.mastery = knowledgeMasteryFor(state, courseId, insight.title);
-    insight.trend =
-      insight.mastery >= 80
-        ? "已掌握"
-        : insightImportance(insight) >= 4 || insight.frequency >= 2
-          ? "高频"
-          : "需巩固";
+    insight.trend = insightTrend(insight);
   }
 }
 
@@ -81,13 +70,7 @@ export function refreshCourseMastery(state: WorkspaceState, courseId: string): v
   const records = Object.values(state.knowledgeMastery[courseId] ?? {}).filter(
     (record) => record.attempts > 0,
   );
-  course.mastery = records.length
-    ? clamp(
-        Math.round(records.reduce((sum, record) => sum + record.mastery, 0) / records.length),
-        0,
-        100,
-      )
-    : 0;
+  course.mastery = records.length ? clamp(averageMastery(records), 0, 100) : 0;
 }
 
 /**
@@ -100,13 +83,18 @@ export function recentMissedTopics(state: WorkspaceState): RecentMissedTopic[] {
   const today = workspaceToday(state);
   const cutoff = addDaysToDateOnly(today, -7);
   const latestByTopic = new Map<string, RecentMissedTopic>();
+  const hidden = new Map(state.courses.map((c) => [c.id, hiddenKnowledgeKeys(state, c.id)]));
   for (const attempt of state.assessmentAttempts) {
-    const missedOn = attempt.createdAt.slice(0, 10);
+    const missedOn = dateOnlyInTimeZone(state.profile.timezone, new Date(attempt.createdAt));
     if (missedOn < cutoff || missedOn > today) continue;
     for (const item of attempt.items) {
       if (item.grade !== "wrong" && item.grade !== "partial") continue;
       const topic = item.knowledge.trim().slice(0, 80) || item.prompt.trim().slice(0, 80);
-      if (!topic) continue;
+      if (
+        !topic ||
+        hidden.get(attempt.courseId)?.has(item.knowledgeKey || normalizeKnowledgeKey(topic))
+      )
+        continue;
       const key = `${attempt.courseId}\u0001${topic}`;
       const existing = latestByTopic.get(key);
       if (!existing || missedOn > existing.missedOn)

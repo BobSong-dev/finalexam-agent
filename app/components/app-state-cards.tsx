@@ -1,4 +1,7 @@
 "use client";
+import { useRef } from "react";
+import WorkspaceIcon from "./workspace-icon";
+import StarField from "./star-field";
 
 export function LoadingState() {
   return (
@@ -23,15 +26,81 @@ export function WorkspaceError({ message, onRetry }: { message: string; onRetry:
   );
 }
 
-export function Onboarding({ onCreate }: { onCreate: () => void }) {
+export function Onboarding({
+  onCreate,
+  aiReady,
+  onRestore,
+  importing,
+}: {
+  onCreate: () => void;
+  aiReady: boolean;
+  onRestore: (file: File) => void;
+  importing: boolean;
+}) {
+  const picker = useRef<HTMLInputElement>(null);
   return (
-    <section className="onboarding-card">
-      <p className="eyebrow">WELCOME TO FINALEXAM</p>
-      <h2>先创建你的第一门课程</h2>
-      <p>课程创建后，即可上传本机资料，进行真实 AI 分析，并生成可持久化的复习计划与练习。</p>
-      <button className="primary" onClick={onCreate}>
-        创建第一门课程 <span>→</span>
-      </button>
+    <section className="welcome">
+      <div className="welcome-night">
+        <StarField />
+        <div className="welcome-copy">
+          <p>
+            <WorkspaceIcon name="ai" size={18} /> 欢迎来到期末星图
+          </p>
+          <h2>先创建你的第一门课程</h2>
+          <p>
+            填好考试日期，星图会根据你的可用时间，
+            <br />
+            排出接下来 7 天的复习计划。
+          </p>
+          <button className="light-button" onClick={onCreate} disabled={importing}>
+            创建第一门课程 <WorkspaceIcon name="arrow" size={18} />
+          </button>
+        </div>
+      </div>
+      <h3>建课后可以做什么？</h3>
+      <ul className="welcome-guide">
+        <li>
+          <WorkspaceIcon name="calendar" />
+          <div>
+            <b>安排复习时间</b>
+            <p>按天设置时长，忙时可设为 0 分钟。</p>
+          </div>
+        </li>
+        <li>
+          <WorkspaceIcon name="folder" />
+          <div>
+            <b>整理课程资料</b>
+            <p>
+              上传课件或试卷，
+              {aiReady ? "让 AI 标出考点与出处。" : "配置 AI 后可提取考点和出处。"}
+            </p>
+          </div>
+        </li>
+        <li>
+          <WorkspaceIcon name="practice" />
+          <div>
+            <b>针对薄弱点练习</b>
+            <p>按考点练习，优先复习答错的内容。</p>
+          </div>
+        </li>
+      </ul>
+      <div className="restore-row">
+        <WorkspaceIcon name="archive" size={18} /> 已有工作区备份？
+        <button type="button" disabled={importing} onClick={() => picker.current?.click()}>
+          {importing ? "正在恢复…" : "从 JSON 恢复"}
+        </button>
+        <input
+          hidden
+          ref={picker}
+          type="file"
+          accept="application/json,.json"
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (file) onRestore(file);
+          }}
+        />
+      </div>
     </section>
   );
 }

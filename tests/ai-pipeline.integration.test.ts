@@ -1,8 +1,20 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { getWorkspace } from "../lib/store/core";
+import { evaluateFreeTextAnswer } from "../lib/agent/practice-grading";
+import { generatePracticeDiagnosis } from "../lib/agent/practice-diagnosis";
+import { generatePracticeActions } from "../lib/agent/practice-action";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
-import { analyzeDocument, synthesizeCourse } from "../lib/ai-analysis";
+import {
+  analyzeDocument,
+  synthesizeCourse,
+  parseDocumentAnalysis,
+  parseCourseSynthesis,
+} from "../lib/ai-analysis";
 
 interface RecordedRequest {
   method: string;
@@ -107,7 +119,7 @@ function chatCompletionEnvelope(outputText: string) {
 const documentResult = {
   documentTitle: "mock-final.pdf",
   materialKind: "试卷",
-  pageCount: 1,
+  pageCount: 9,
   summary: "一份用于验证真实 Files 和 Responses 调用顺序的模拟试卷。",
   confidence: "high",
   keyPoints: [
@@ -219,6 +231,7 @@ test("AI pipeline uploads a document, reads a structured response, synthesizes, 
     });
     assert.equal(analysis.documentTitle, "mock-final.pdf");
     assert.equal(analysis.keyPoints[0]?.title, "极限计算");
+    assert.equal(analysis.pageCount, null, "无法核实的页数不使用模型猜测");
 
     const { synthesis } = await synthesizeCourse({
       course,
@@ -307,7 +320,15 @@ test("AI pipeline extracts PDF text when a gateway rejects every file-input form
     requests.push({ method: request.method ?? "", path: request.url ?? "", body });
 
     if (request.method === "POST" && request.url === "/v1/files") {
-      sendJson(response, { error: { message: "Files endpoint is not available" } }, 404);
+      sendJson(
+        response,
+        {
+          error: {
+            message: "Set the purpose field to text_recognition or rich_layout_recognition",
+          },
+        },
+        400,
+      );
       return;
     }
     if (request.method === "POST" && request.url === "/v1/responses") {
@@ -351,6 +372,7 @@ test("AI pipeline extracts PDF text when a gateway rejects every file-input form
       requests.map((item) => `${item.method} ${item.path}`),
       ["POST /v1/files", "POST /v1/responses", "POST /v1/responses", "POST /v1/responses"],
     );
+    assert.equal(analysis.pageCount, 1, "本地 PDF 的实际页数优先于模型输出");
     assert.match(requests[3]?.body ?? "", /PDF TEXT FALLBACK EVIDENCE/);
     assert.doesNotMatch(requests[3]?.body ?? "", /input_file/);
     assert.doesNotMatch(requests[3]?.body ?? "", /"text":\{"format"/);
@@ -423,5 +445,124 @@ test("AI pipeline falls back to plain Chat Completions when a gateway rejects ev
     await new Promise<void>((resolve, reject) =>
       server.close((error) => (error ? reject(error) : resolve())),
     );
+  }
+});
+
+test("bad questions and patterns cannot discard independent evidence", () => {
+  const q = documentResult.generatedQuestions[0];
+  const generatedQuestions = [
+    q,
+    { ...q, type: "unknown" },
+    { ...q, prompt: "承上题，若要使 g(x) 在 x=2 处连续，应如何修改定义？" },
+    { ...q, type: "单选", choices: ["A. 2", "B. 3"], answer: "D" },
+  ];
+  const doc = parseDocumentAnalysis(
+    JSON.stringify({
+      ...documentResult,
+      generatedQuestions,
+      keyPoints: [{}, ...documentResult.keyPoints],
+      questionPatterns: [{}, ...documentResult.questionPatterns],
+    }),
+  );
+  assert.equal(doc.keyPoints.length, 1);
+  assert.equal(doc.questionPatterns.length, 1);
+  assert.equal(doc.generatedQuestions.length, 1);
+  assert.match(doc.warnings.join(""), /3 道练习题/);
+  assert.match(doc.warnings.join(""), /1 个考点/);
+  assert.throws(
+    () => parseDocumentAnalysis(JSON.stringify({ ...documentResult, keyPoints: [{}] })),
+    /验证任何考点/,
+  );
+  const course = parseCourseSynthesis(JSON.stringify({ ...synthesisResult, generatedQuestions }));
+  assert.equal(course.generatedQuestions.length, 1);
+  assert.match(course.warnings.join(""), /3 道练习题/);
+});
+
+test("invalid model output is metered, unrelated upload errors are not retried", async () => {
+  const calls: string[] = [];
+  const server = createServer(async (request, response) => {
+    await readBody(request);
+    calls.push(request.url!);
+    if (request.url === "/v1/files")
+      sendJson(response, { error: { message: "invalid file size" } }, 400);
+    else sendJson(response, responseEnvelope("not valid JSON"));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const usage: unknown[] = [];
+  const options = {
+    baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+    course: { name: "数学", code: "MATH", teacher: "张", term: "秋" },
+    apiKey: "test-key",
+    model: "gpt-5-mini" as const,
+    onUsage: async (item: unknown) => {
+      usage.push(item);
+    },
+  };
+  try {
+    await assert.rejects(
+      analyzeDocument({
+        ...options,
+        file: new File(["%PDF-1.4"], "test.pdf", { type: "application/pdf" }),
+      }),
+    );
+    await assert.rejects(
+      analyzeDocument({ ...options, file: new File(["image"], "test.png", { type: "image/png" }) }),
+      /结构化输出/,
+    );
+    assert.deepEqual(calls, ["/v1/files", "/v1/responses"]);
+    assert.deepEqual(usage, [{ inputTokens: 1, outputTokens: 1, requests: 1 }]);
+  } finally {
+    server.close();
+  }
+});
+
+test("grading, diagnosis and action responses count even if their output is invalid", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "finale-usage-"));
+  const server = createServer(async (req, res) => {
+    await readBody(req);
+    sendJson(res, responseEnvelope("not JSON"));
+  });
+  const previous = { ...process.env };
+  try {
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    process.env.FINALE_DATA_DIR = dir;
+    process.env.OPENAI_BASE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    process.env.OPENAI_API_KEY = "test-key";
+    const request = { requestKey: "test-key" };
+    const knowledgeKey = "极限";
+    await Promise.all([
+      evaluateFreeTextAnswer(request, {
+        question: "求极限",
+        expectedAnswer: "4",
+        knowledgePoints: [knowledgeKey],
+        studentAnswer: "3",
+      }),
+      generatePracticeDiagnosis(request, {
+        totalQuestions: 1,
+        correctCount: 0,
+        partialCount: 0,
+        wrongCount: 1,
+        topics: [{ knowledgeKey, result: "wrong" }],
+        aiFeedback: [],
+      }),
+      generatePracticeActions(request, {
+        practiceSummary: "1 题错误",
+        weakTopics: [{ knowledgeKey, mastery: 0, wrongCount: 1, partialCount: 0 }],
+        dueTopics: [],
+        candidates: [{ knowledgeKey, type: "RETRY_PRACTICE", priority: 1, evidence: "1题错误" }],
+      }),
+    ]);
+    assert.deepEqual((await getWorkspace()).profile.aiUsage, {
+      requests: 3,
+      inputTokens: 3,
+      outputTokens: 3,
+    });
+  } finally {
+    for (const key of ["FINALE_DATA_DIR", "OPENAI_BASE_URL", "OPENAI_API_KEY"]) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+    server.close();
+    await rm(dir, { recursive: true, force: true });
   }
 });

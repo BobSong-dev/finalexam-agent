@@ -42,7 +42,7 @@ export const POST = withRoute(
     try {
       const result = await generateRiskAdvice(
         {
-          model: undefined,
+          model: request.headers.get("x-openai-model") ?? undefined,
           requestKey: request.headers.get("x-openai-api-key"),
           requestBaseUrl: request.headers.get("x-openai-base-url"),
         },

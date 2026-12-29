@@ -154,6 +154,28 @@ function makeState(overrides: Partial<WorkspaceState> = {}): WorkspaceState {
   };
 }
 
+test("Tutor 使用已判分记录解释掌握度，忽略过期的卡片百分比", () => {
+  const state = makeState({
+    knowledgeMastery: {
+      "course-a": {
+        极限计算: {
+          key: "极限计算",
+          title: "极限计算",
+          mastery: 18,
+          attempts: 2,
+          correct: 0,
+          due: TODAY,
+        },
+      },
+    },
+  });
+  const block = buildTutorContext(state, "insight-limits", TODAY)!.insight;
+  assert.equal(block.mastery, 18);
+  assert.equal(block.practice.recentGrade, "部分正确");
+  assert.equal(block.practice.dueCount, 1);
+  assert.equal(block.practice.status, "优先补强");
+  assert.equal(buildTutorContext(makeState(), "insight-limits", TODAY)!.insight.mastery, null);
+});
 // ── 基本组装 ─────────────────────────────────────────────────────────
 
 test("正常数据：五块齐备，masteryHistory 时间正序、只含匹配考点", () => {

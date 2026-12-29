@@ -1,4 +1,5 @@
 export type Priority = "高" | "中" | "低";
+export type StudyTaskIntent = "learn" | "review" | "practice" | "mock" | "rescue";
 export type MaterialStatus = "待分析" | "分析中" | "已分析" | "需确认" | "失败";
 export type MaterialKind = "试卷" | "课件" | "讲义" | "题库";
 
@@ -59,6 +60,8 @@ export interface StudyTask {
   knowledge?: string;
   /** 该回顾任务的来源：错题重练，或间隔复习到期。 */
   reviewKind?: "missed" | "due";
+  /** 计划任务驱动的学习动作，用于启动对应练习会话。 */
+  intent?: StudyTaskIntent;
 }
 
 export interface Question {
@@ -90,6 +93,8 @@ export interface KnowledgeMasteryRecord {
   intervalDays?: number;
   ease?: number;
   due?: string;
+  /** 未练习的错过任务也可以有补做日期。 */
+  rescheduled?: boolean;
 }
 
 /** 单题判定结果。简答题在没有自评/AI 评分时为 pending，不计入掌握度。 */

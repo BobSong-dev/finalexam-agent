@@ -1,4 +1,5 @@
 import "server-only";
+import { recordResponseUsage } from "../ai-usage";
 
 import OpenAI from "openai";
 import {
@@ -7,9 +8,6 @@ import {
   resolveAiRequestConfig,
   resolveModel,
 } from "../ai-analysis";
-import { applyAiUsage } from "../store/usage";
-import { mutateWorkspace } from "../store/core";
-import type { AiTokenUsage } from "../ai-types";
 
 /**
  * F6 · PART B：digest 可选 AI 润色层。
@@ -107,21 +105,9 @@ export async function generateDigestSummary(
       },
       max_output_tokens: 500,
     });
+    await recordResponseUsage(response);
     if (!response.output_text) return undefined;
     const summary = validateDigestSummary(safeJsonParse(response.output_text));
-    const usage: AiTokenUsage = {
-      inputTokens:
-        Number((response as { usage?: { input_tokens?: number } }).usage?.input_tokens) || 0,
-      outputTokens:
-        Number((response as { usage?: { output_tokens?: number } }).usage?.output_tokens) || 0,
-      requests: 1,
-    };
-    if (usage.inputTokens || usage.outputTokens) {
-      await mutateWorkspace((state) => {
-        applyAiUsage(state, usage);
-        return state;
-      });
-    }
     return summary;
   } catch {
     // AI 失败 = 没有导语，邮件照发（deterministic 模板完整可用）。

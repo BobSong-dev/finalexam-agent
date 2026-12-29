@@ -1,4 +1,5 @@
 import "server-only";
+import { createMasteryReader, masteryLabel } from "./mastery";
 
 import { computeStudyRisks } from "../agent/risk";
 import type { RiskSeverity } from "../agent/risk";
@@ -56,6 +57,7 @@ function shiftDate(date: string, offsetDays: number): string {
 /** 派生当前应交付的提醒候选（有界、按严重度排序）。 */
 export function deriveLearningReminders(state: WorkspaceState, today: string): LearningReminder[] {
   const reminders: LearningReminder[] = [];
+  const mastery = createMasteryReader(state, today);
   const courseName = new Map(state.courses.map((course) => [course.id, course.name]));
 
   // 1. EXAM_SOON：考试临近（复用考试日期事实；与 Risk 引擎同一输入）。
@@ -69,7 +71,7 @@ export function deriveLearningReminders(state: WorkspaceState, today: string): L
       title: `${course.name} 考试还有 ${daysToExam} 天`,
       reasons: [
         `考试日期 ${course.examDate}，距今 ${daysToExam} 天`,
-        `当前掌握度 ${course.mastery}%`,
+        masteryLabel(mastery(course.id)),
       ],
       courseId: course.id,
       courseName: course.name,

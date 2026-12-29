@@ -113,7 +113,10 @@ export function validateWorkspaceInvariants(state: WorkspaceState): WorkspaceInv
     state.materials.map((m) => m.id),
     "materials",
   );
-  duplicates([...insightIds], "insights");
+  duplicates(
+    state.insights.map((i) => i.id),
+    "insights",
+  );
   duplicates(
     state.questions.map((q) => q.id),
     "questions",

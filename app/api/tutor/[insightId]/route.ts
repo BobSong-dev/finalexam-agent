@@ -64,7 +64,7 @@ export const POST = withRoute<RouteContext<"/api/tutor/[insightId]">>(
     try {
       const { reply } = await generateTutorReply(
         {
-          model: undefined,
+          model: request.headers.get("x-openai-model") ?? undefined,
           requestKey: request.headers.get("x-openai-api-key"),
           requestBaseUrl: request.headers.get("x-openai-base-url"),
         },

@@ -1,4 +1,5 @@
 "use client";
+import MathText from "./math-text";
 
 import type { PracticeGrade } from "@/lib/types";
 import type { PracticeReveal, PublicQuestion } from "@/lib/workspace-types";
@@ -61,7 +62,9 @@ export default function QuestionItem({
           {question.difficulty ? <span>难度 {question.difficulty}/5</span> : null}
           <b>{question.knowledge}</b>
         </div>
-        <h3 id={titleId}>{question.prompt}</h3>
+        <h3 id={titleId}>
+          <MathText text={question.prompt} />
+        </h3>
 
         {question.choices?.length ? (
           <div className="choices" role="radiogroup" aria-labelledby={titleId}>
@@ -78,7 +81,7 @@ export default function QuestionItem({
                   disabled={submitted}
                   onChange={(event) => onChange(question.id, event.target.value)}
                 />
-                {choice}
+                <MathText text={choice} />
               </label>
             ))}
           </div>
@@ -114,7 +117,9 @@ export default function QuestionItem({
             className={`feedback ${reveal.grade === "correct" ? "" : reveal.grade === "pending" ? "pending" : "incorrect"}`}
           >
             <b>{GRADE_LABEL[reveal.grade]}</b>
-            <p>{reveal.answer}</p>
+            <p>
+              <MathText text={reveal.answer} />
+            </p>
             <button
               className="text-button answer-fix"
               type="button"
@@ -128,14 +133,23 @@ export default function QuestionItem({
             >
               答案不对？修正
             </button>
-            <small>{reveal.explanation}</small>
-            {question.pitfalls ? <small>易错：{question.pitfalls}</small> : null}
+            <small>
+              <MathText text={reveal.explanation} />
+            </small>
+            {question.pitfalls ? (
+              <small>
+                易错：
+                <MathText text={question.pitfalls} />
+              </small>
+            ) : null}
             {aiFeedback && (
               <div className="ai-grading">
                 <p className="ai-grading-heading">
                   ✦ AI 判分{gradingSource === "ai" ? "" : "（参考）"}
                 </p>
-                <p>{aiFeedback.feedback}</p>
+                <p>
+                  <MathText text={aiFeedback.feedback} />
+                </p>
                 {aiFeedback.matchedPoints.length ? (
                   <small>已覆盖：{aiFeedback.matchedPoints.join("；")}</small>
                 ) : null}

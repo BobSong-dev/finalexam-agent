@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -124,6 +124,48 @@ function runVerifier(
     child.once("close", (code) => resolve({ code, stdout, stderr }));
   });
 }
+
+test("Compose backup produces a restorable three-file set", async (t) => {
+  const shell =
+    process.platform === "win32"
+      ? path.resolve(
+          path.dirname(
+            spawnSync("where.exe", ["git"], { encoding: "utf8" }).stdout.trim().split(/\r?\n/)[0]!,
+          ),
+          "../bin/bash.exe",
+        )
+      : "bash";
+  const directory = await mkdtemp(path.join(tmpdir(), "finale-snapshot-"));
+  try {
+    const data = path.join(directory, "data"),
+      backup = path.join(directory, "output");
+    await mkdir(path.join(data, "uploads"), { recursive: true });
+    await writeFile(path.join(data, "workspace.json"), JSON.stringify({ version: 5 }));
+    await writeFile(path.join(data, "uploads", "paper.pdf"), "%PDF-test");
+    const shellPath = (value: string) =>
+      value
+        .split(path.sep)
+        .join("/")
+        .replace(/^([A-Za-z]):\//, (_match, drive: string) => "/" + drive.toLowerCase() + "/");
+    const run = spawnSync(shell, ["scripts/create-backup.sh", shellPath(data), shellPath(backup)], {
+      cwd: projectRoot,
+      encoding: "utf8",
+    });
+    if (run.error && process.platform === "win32") return t.skip("Git Bash unavailable");
+    assert.equal(run.status, 0, run.stderr);
+    const files = await readdir(backup);
+    assert.equal(files.length, 3);
+    const archive = path.join(
+      backup,
+      files.find((f) => f.endsWith(".tgz"))!,
+    );
+    const verified = spawnSync(process.execPath, [verifier, archive], { encoding: "utf8" });
+    assert.equal(verified.status, 0, verified.stderr);
+    assert.match(verified.stdout, /Backup verified/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test("backup verifier streams a real tar.gz and checks every regular file", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "finale-backup-test-"));
