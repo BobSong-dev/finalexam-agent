@@ -7,6 +7,13 @@
 
 面向大学生的中文复习工作区：把课程资料保存在自己控制的数据目录中，用真实 AI 提取可追溯考点、生成练习、记录掌握度并重排复习计划。
 
+## AI Agent Skills（免部署，直接在 Claude Code / Cursor / Codex 使用）
+
+如果你不想自托管 Web 应用，现在可以直接通过 [Agensi](https://www.agensi.io/creators/bob-song) 在 **Claude Code、Cursor、Codex、Gemini CLI** 等 Agent 中免费调用两个独立 Skill（支持中英文，覆盖高校期末与 AWS / CKA / CFA / PMP 等考证）：
+
+- **[FinalExam Pro（免费）](https://www.agensi.io/skills/finalexam-pro)**：多资料综合（含 PPTX 演讲者备注与 DOCX 表格提取、SHA-256 去重）、防泄露诊断测验与限时模拟考、高自信盲区检测、单调递增考前急救排期（5–15 分钟 Sprint）、本地进度持久化，以及一键导出 Markdown 复习报告、错题本、Anki TSV 与离线互动 HTML 考前作战看板。
+- **[FinalExam Lite（免费）](https://www.agensi.io/skills/finalexam-lite)**：面向单份讲义 / PDF / 课件的 5–10 分钟可追溯复习提纲，带精确页码/幻灯片出处与闭卷自测。
+
 当前发行版是**可上线的单工作区 self-hosted 应用**。它不依赖演示种子数据，真实主链路为：
 
 > 创建课程 → 上传原始资料 → 真实 AI 分析 → 课程综合 → 练习与自评 → 掌握度更新 → 计划重排
