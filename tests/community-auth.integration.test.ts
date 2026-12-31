@@ -51,7 +51,7 @@ const analysis: DocumentAnalysis = {
 };
 
 test("email verification and community moderation persist honest local state", async () => {
-  const dataDir = await mkdtemp(`${tmpdir()}\\finale-community-${randomUUID()}-`);
+  const dataDir = await mkdtemp(path.join(tmpdir(), `finale-community-${randomUUID()}-`));
   const old = {
     data: process.env.FINALE_DATA_DIR,
     secret: process.env.AUTH_OTP_SECRET,

@@ -170,14 +170,20 @@ test("a bounded semaphore queues waiters and hands the slot over without droppin
   releaseSecond();
   assert.equal(semaphore.activeCount, 0);
 
-  await assert.rejects(
-    () => {
-      const held = semaphore.tryAcquire();
-      return semaphore.acquire(20).finally(() => held());
-    },
-    (error: unknown) => error instanceof RuntimeCapacityError,
-    "a waiter that times out reports SERVER_BUSY",
-  );
+  // The production queue timeout is intentionally unref'ed. Keep only this test alive.
+  const keepAlive = setInterval(() => undefined, 1_000);
+  try {
+    await assert.rejects(
+      () => {
+        const held = semaphore.tryAcquire();
+        return semaphore.acquire(20).finally(() => held());
+      },
+      (error: unknown) => error instanceof RuntimeCapacityError,
+      "a waiter that times out reports SERVER_BUSY",
+    );
+  } finally {
+    clearInterval(keepAlive);
+  }
   assert.equal(semaphore.queuedCount, 0);
   semaphore.resetForTests();
 });

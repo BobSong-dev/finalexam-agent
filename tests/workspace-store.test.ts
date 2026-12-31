@@ -155,7 +155,7 @@ test("self-hosted workspace persists the full material-to-practice flow", async 
     code: "MATH-TEST-201",
     teacher: "测试老师",
     term: "2026 秋",
-    examDate: "2026-12-30",
+    examDate: dateOnlyInTimeZone("Asia/Shanghai", new Date(Date.now() + 30 * 86_400_000)),
     priority: "高",
   });
   assert.equal(course.mastery, 0);
@@ -611,15 +611,17 @@ test("profile study day start shifts every generated task time", async () => {
   });
   await updateWorkspaceProfile({ studyDayStart: "09:00" });
   const workspace = await getWorkspace();
-  const tasks = workspace.tasks.filter((task) => task.courseId === course.id);
+  // Previously completed tasks retain their original start; only the new plan moves.
+  const pendingTasks = workspace.tasks.filter((task) => task.status !== "已完成");
+  const tasks = pendingTasks.filter((task) => task.courseId === course.id);
   assert.ok(tasks.length > 0);
   assert.ok(
-    workspace.tasks.some((task) => task.start === "09:00"),
+    pendingTasks.some((task) => task.start === "09:00"),
     "the first slot of the day starts at the configured time",
   );
-  assert.ok(workspace.tasks.every((task) => task.start >= "09:00"));
+  assert.ok(pendingTasks.every((task) => task.start >= "09:00"));
   assert.equal(
-    workspace.tasks.some((task) => task.start === "18:30"),
+    pendingTasks.some((task) => task.start === "18:30"),
     false,
     "the previous default start must not linger",
   );
